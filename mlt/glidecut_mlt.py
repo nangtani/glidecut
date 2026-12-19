@@ -231,7 +231,7 @@ class Project:
         return r
 
     def is_bridge(self, el):
-        return prop(el, "glidecut") == "1"
+        return prop(el, "glidecut") == "1" or prop(el, "smoothcut") == "1"  # earlier versions
 
     def find_cuts(self, all_cuts=False):
         cuts = []

@@ -39,6 +39,7 @@ from .glidecut.core import CutPlan
 from .glidecut.imageio import write_png
 
 ADDON_ID = __package__
+STRETCH_ROOM = 24  # hidden spare frames each side of a bridge, so it can be dragged bigger
 
 # --------------------------------------------------------------------------- deps
 
@@ -304,14 +305,22 @@ def make_bridge(op, context, a, b, plan, engine, channel=None):
     finally:
         wm.progress_end()
 
-    ch = channel or free_channel_above(scene, max(a.channel, b.channel), plan.start, plan.end)
-    first = os.path.join(out, names[0])
+    # Blender won't let a strip's edge be dragged past the frames it holds, so give the
+    # bridge hidden spare frames (copies of its end frames) on both sides, as far as a
+    # stretched bridge could legally reach. The visible part is then trimmed to the plan.
+    pad_a = max(0, min(STRETCH_ROOM, plan.start - (s_start(a) + 1)))
+    pad_b = max(0, min(STRETCH_ROOM, (s_end(b) - 1) - plan.end))
+    content = [names[0]] * pad_a + names + [names[-1]] * pad_b
+    ch = channel or free_channel_above(scene, max(a.channel, b.channel),
+                                       plan.start - pad_a, plan.end + pad_b)
+    first = os.path.join(out, content[0])
     if bpy.data.filepath:
         first = bpy.path.relpath(first)
     strips = sed_strips(scene.sequence_editor)
-    s = strips.new_image(name=f"Glidecut {cut}", filepath=first, channel=ch, frame_start=plan.start)
-    for n in names[1:]:
+    s = strips.new_image(name=f"Glidecut {cut}", filepath=first, channel=ch, frame_start=plan.start - pad_a)
+    for n in content[1:]:
         s.elements.append(n)
+    set_handles(s, plan.start, plan.end)
     try:
         s.blend_type = "REPLACE"
     except (TypeError, AttributeError):
@@ -328,11 +337,21 @@ def make_bridge(op, context, a, b, plan, engine, channel=None):
     return s
 
 
+def set_handles(strip, start, end):
+    """Set the visible range of a strip (Blender 4.x and 5.x property names)."""
+    if hasattr(strip, "left_handle"):
+        strip.left_handle, strip.right_handle = start, end
+    else:
+        strip.frame_final_start, strip.frame_final_end = start, end
+
+
 def bridge_info(strip):
-    try:
-        return json.loads(strip["glidecut"])
-    except (KeyError, TypeError, ValueError):
-        return None
+    for key in ("glidecut", "smoothcut"):  # second key: bridges made by earlier versions
+        try:
+            return json.loads(strip[key])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
 
 
 def bridge_plan(scene, strip):
@@ -363,8 +382,7 @@ def bridge_plan(scene, strip):
 
 def bridge_changed(strip, plan) -> bool:
     meta = bridge_info(strip) or {}
-    return (plan is not None and (plan.take_a != meta.get("take_a") or plan.take_b != meta.get("take_b")
-                                  or len(strip.elements) != plan.frames))
+    return plan is not None and (plan.take_a != meta.get("take_a") or plan.take_b != meta.get("take_b"))
 
 
 class SEQUENCER_OT_glide_cut_update(bpy.types.Operator):

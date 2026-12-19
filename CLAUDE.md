@@ -43,7 +43,7 @@ file is the working context.
 ```
 python build.py
 "<blender python>" -I tests/test_engine.py
-blender --factory-startup --command extension validate dist/glide_cut-0.1.2.zip
+blender --factory-startup --command extension validate dist/glide_cut-0.2.0.zip
 blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.mov [engine]
 "<blender python>" -I tests/test_rife.py <deps dir> <model.onnx>
 "<blender python>" -I tests/verify_mlt.py <melt bin dir> <before.mlt|kdenlive> <after> <cut frame> <N>
@@ -76,6 +76,15 @@ blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.
 - The add-on finds its model in this order: the preference, then `$GLIDECUT_MODEL`,
   then a `.onnx` in its own `models/` folder. The sidebar and preferences show
   `ai_status()`: "AI on (RIFE)", or what is missing.
+- Names: Blender extension id `glide_cut`; engine package `glidecut`; `GLIDECUT_*`
+  environment variables; Kdenlive/Shotcut output `<name>.glidecut.<ext>`. The repo lives in
+  the nangtani organisation (Blender add-ons). The code also accepts one older property
+  key when reading existing bridges (see `bridge_info` and `is_bridge`); keep it.
+- Stretching bigger: Blender clamps a dragged strip edge at the strip's content. So
+  `make_bridge` pads the content with `STRETCH_ROOM` (24) hidden copies of the end frames
+  on each side, limited by the clips, and trims the visible range with `set_handles`.
+  `transform.seq_slide` can't be run from a script (its poll fails even in a real window),
+  so a real mouse drag has only been checked by the maintainer.
 - Bridge length in Blender:
   - `Scene.glidecut_frames` is the sidebar's Frames box. It uses get/set storage in
     `scene["glidecut_frames_value"]`, falling back to the `default_frames` preference.

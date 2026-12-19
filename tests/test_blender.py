@@ -50,7 +50,10 @@ br = bridge[0]
 print("bridge:", br.name, "channel", br.channel, "frames", glide_cut.s_start(br), glide_cut.s_end(br),
       "elements", len(br.elements), "dir", br.directory, "meta", br["glidecut"])
 assert ENGINE == "auto" or ENGINE in br["glidecut"], br["glidecut"]
-assert br.channel == 2 and glide_cut.s_start(br) == 48 and glide_cut.s_end(br) == 54 and len(br.elements) == 6
+assert br.channel == 2 and glide_cut.s_start(br) == 48 and glide_cut.s_end(br) == 54
+c0 = br.content_start if hasattr(br, "content_start") else br.frame_start  # 5.3+: content_start
+c1 = br.content_end if hasattr(br, "content_end") else br.frame_start + len(br.elements)
+assert c0 < glide_cut.s_start(br) and c1 > glide_cut.s_end(br), ("no spare frames to drag into", c0, c1)
 assert scene.view_settings.view_transform == before_vt, "view transform not restored"
 assert not a.mute and not b.mute, "mutes not restored"
 
@@ -70,7 +73,7 @@ for s in glide_cut.sed_strips(sed):
 res = bpy.ops.sequencer.glide_cut("INVOKE_DEFAULT", engine=ENGINE)
 assert res == {"FINISHED"}, res
 new = [s for s in glide_cut.sed_strips(sed) if s.name.startswith("Glidecut") and s != br]
-assert len(new) == 1 and len(new[0].elements) == 4, [(s.name, len(s.elements)) for s in new]
+assert len(new) == 1 and glide_cut.s_end(new[0]) - glide_cut.s_start(new[0]) == 4, [(s.name, glide_cut.s_start(s), glide_cut.s_end(s)) for s in new]
 assert glide_cut.s_start(new[0]) == 49 and glide_cut.s_end(new[0]) == 53, (glide_cut.s_start(new[0]), glide_cut.s_end(new[0]))
 bpy.ops.sequencer.glide_cut(frames=8, engine=ENGINE)
 assert scene.glidecut_frames == 8, scene.glidecut_frames
@@ -96,7 +99,7 @@ up = sed.active_strip
 import json
 meta = json.loads(up["glidecut"])
 print("updated:", up.name, up.channel, glide_cut.s_start(up), glide_cut.s_end(up), len(up.elements), meta)
-assert up.channel == ch and glide_cut.s_start(up) == 46 and glide_cut.s_end(up) == 55 and len(up.elements) == 9
+assert up.channel == ch and glide_cut.s_start(up) == 46 and glide_cut.s_end(up) == 55
 assert (meta["take_a"], meta["take_b"]) == (5, 4)
 assert not glide_cut.bridge_changed(up, glide_cut.bridge_plan(scene, up)[2])
 frames_ok = [os.path.isfile(os.path.join(bpy.path.abspath(up.directory), e.filename)) for e in up.elements]

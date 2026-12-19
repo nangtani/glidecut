@@ -6,8 +6,8 @@ Cut. One engine, three front ends:
 
 | Editor | How it hooks in | Package |
 |---|---|---|
-| **Blender** 4.2–5.x (VSE) | Real add-on: *Strip > Glidecut* and a *Glidecut* sidebar tab | `dist/glide_cut-0.1.2.zip` |
-| **Kdenlive** 26.x / **Shotcut** 26.x | Neither has a plugin API that can make frames, so a tool edits the saved project (`.kdenlive` / `.mlt`) | `dist/glidecut-kdenlive-0.1.2.zip` |
+| **Blender** 4.2–5.x (VSE) | Real add-on: *Strip > Glidecut* and a *Glidecut* sidebar tab | `dist/glide_cut-0.2.0.zip` |
+| **Kdenlive** 26.x / **Shotcut** 26.x | Neither has a plugin API that can make frames, so a tool edits the saved project (`.kdenlive` / `.mlt`) | `dist/glidecut-kdenlive-0.2.0.zip` |
 | **FilmCraft** | No plugin host yet: specification for an `ai_morph_cut` transition | `filmcraft/SPEC.md` |
 
 Works on Windows and Linux (and macOS). No GPU needed.
@@ -45,7 +45,7 @@ roughly the same place on both sides come out best.
 ## Blender
 
 1. *Edit > Preferences > Get Extensions > (menu) Install from Disk…* and pick
-   `glide_cut-0.1.2.zip`. On Blender 4.1 or older use *Add-ons > Install*.
+   `glide_cut-0.2.0.zip`. On Blender 4.1 or older use *Add-ons > Install*.
 2. In the Video Sequencer, select the two strips either side of a jump cut (or put the
    playhead on it), then choose *Strip > Glidecut*, or use the *Glidecut* tab in
    the sidebar (N).
@@ -64,9 +64,11 @@ roughly the same place on both sides come out best.
   click **Update Bridge** in the sidebar or the *Strip* menu. The bridge is regenerated to
   fit. You can drag one side only (for example 5 frames before the cut and 2 after). The
   sidebar shows the bridge's frames before and after the cut, and warns when it reaches
-  past the start or end of the clips.
+  past the start or end of the clips. Each edge can be dragged out by up to 24 frames
+  (less if a clip is shorter). Until you click Update, the extra frames just repeat the
+  bridge's end frame.
 
-**Easiest: the AI build.** `glide_cut-ai-0.1.2.zip` (about 66 MB, made with
+**Easiest: the AI build.** `glide_cut-ai-0.2.0.zip` (about 66 MB, made with
 `python build.py --ai`) has the AI engine and the RIFE model inside. Install it the same
 way, and Blender installs the AI runtime itself; there is nothing else to set up. It needs
 Blender 5.2 or newer on Windows or Linux (64-bit). It replaces the plain add-on if that is
@@ -84,7 +86,7 @@ is missing.
 
 ## Kdenlive / Shotcut
 
-Unzip `glidecut-kdenlive-0.1.2.zip` anywhere, **save and close the project**, then:
+Unzip `glidecut-kdenlive-0.2.0.zip` anywhere, **save and close the project**, then:
 
 ```
 glidecut-kdenlive.cmd                       (Windows, opens a small window)
