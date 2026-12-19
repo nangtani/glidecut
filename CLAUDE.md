@@ -84,7 +84,8 @@ blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.
   `make_bridge` pads the content with `STRETCH_ROOM` (24) hidden copies of the end frames
   on each side, limited by the clips, and trims the visible range with `set_handles`.
   `transform.seq_slide` can't be run from a script (its poll fails even in a real window),
-  so a real mouse drag has only been checked by the maintainer.
+  so a real mouse drag can only be checked by hand. The maintainer confirmed outward and inward
+  drags plus Update Bridge work in Blender 5.2 with 0.2.0 (2026-12-19).
 - Bridge length in Blender:
   - `Scene.glidecut_frames` is the sidebar's Frames box. It uses get/set storage in
     `scene["glidecut_frames_value"]`, falling back to the `default_frames` preference.
