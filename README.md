@@ -6,8 +6,8 @@ Cut. One engine, three front ends:
 
 | Editor | How it hooks in | Package |
 |---|---|---|
-| **Blender** 4.2–5.x (VSE) | Real add-on: *Strip > Glidecut* and a *Glidecut* sidebar tab | `dist/glide_cut-0.1.1.zip` |
-| **Kdenlive** 26.x / **Shotcut** 26.x | Neither has a plugin API that can make frames, so a tool edits the saved project (`.kdenlive` / `.mlt`) | `dist/glidecut-kdenlive-0.1.1.zip` |
+| **Blender** 4.2–5.x (VSE) | Real add-on: *Strip > Glidecut* and a *Glidecut* sidebar tab | `dist/glide_cut-0.1.2.zip` |
+| **Kdenlive** 26.x / **Shotcut** 26.x | Neither has a plugin API that can make frames, so a tool edits the saved project (`.kdenlive` / `.mlt`) | `dist/glidecut-kdenlive-0.1.2.zip` |
 | **FilmCraft** | No plugin host yet: specification for an `ai_morph_cut` transition | `filmcraft/SPEC.md` |
 
 Works on Windows and Linux (and macOS). No GPU needed.
@@ -45,7 +45,7 @@ roughly the same place on both sides come out best.
 ## Blender
 
 1. *Edit > Preferences > Get Extensions > (menu) Install from Disk…* and pick
-   `glide_cut-0.1.1.zip`. On Blender 4.1 or older use *Add-ons > Install*.
+   `glide_cut-0.1.2.zip`. On Blender 4.1 or older use *Add-ons > Install*.
 2. In the Video Sequencer, select the two strips either side of a jump cut (or put the
    playhead on it), then choose *Strip > Glidecut*, or use the *Glidecut* tab in
    the sidebar (N).
@@ -54,7 +54,19 @@ roughly the same place on both sides come out best.
    in `glidecut_frames/` next to the .blend file (or in a temp folder if the .blend
    is unsaved).
 
-**Easiest: the AI build.** `glide_cut-ai-0.1.1.zip` (about 66 MB, made with
+**Choosing the length.**
+
+* **Before:** set **Frames** in the *Glidecut* sidebar tab (1–48, 4–8 works best). It
+  starts at the *Default frames* preference and then remembers the last length used.
+* **Right after a run:** change **Frames** in the *Adjust Last Operation* box at the
+  bottom left (or press F9).
+* **Later, by stretching:** drag either edge of the bridge strip on the timeline, then
+  click **Update Bridge** in the sidebar or the *Strip* menu. The bridge is regenerated to
+  fit. You can drag one side only (for example 5 frames before the cut and 2 after). The
+  sidebar shows the bridge's frames before and after the cut, and warns when it reaches
+  past the start or end of the clips.
+
+**Easiest: the AI build.** `glide_cut-ai-0.1.2.zip` (about 66 MB, made with
 `python build.py --ai`) has the AI engine and the RIFE model inside. Install it the same
 way, and Blender installs the AI runtime itself; there is nothing else to set up. It needs
 Blender 5.2 or newer on Windows or Linux (64-bit). It replaces the plain add-on if that is
@@ -72,7 +84,7 @@ is missing.
 
 ## Kdenlive / Shotcut
 
-Unzip `glidecut-kdenlive-0.1.1.zip` anywhere, **save and close the project**, then:
+Unzip `glidecut-kdenlive-0.1.2.zip` anywhere, **save and close the project**, then:
 
 ```
 glidecut-kdenlive.cmd                       (Windows, opens a small window)

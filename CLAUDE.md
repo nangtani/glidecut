@@ -43,7 +43,7 @@ file is the working context.
 ```
 python build.py
 "<blender python>" -I tests/test_engine.py
-blender --factory-startup --command extension validate dist/glide_cut-0.1.1.zip
+blender --factory-startup --command extension validate dist/glide_cut-0.1.2.zip
 blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.mov [engine]
 "<blender python>" -I tests/test_rife.py <deps dir> <model.onnx>
 "<blender python>" -I tests/verify_mlt.py <melt bin dir> <before.mlt|kdenlive> <after> <cut frame> <N>
@@ -76,6 +76,15 @@ blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.
 - The add-on finds its model in this order: the preference, then `$GLIDECUT_MODEL`,
   then a `.onnx` in its own `models/` folder. The sidebar and preferences show
   `ai_status()`: "AI on (RIFE)", or what is missing.
+- Bridge length in Blender:
+  - `Scene.glidecut_frames` is the sidebar's Frames box. It uses get/set storage in
+    `scene["glidecut_frames_value"]`, falling back to the `default_frames` preference.
+  - The operator's `frames` has `SKIP_SAVE`. It is read in `execute`, not `invoke`
+    (background Blender skips `invoke`): when not given, it comes from the box.
+  - Stretching: `bridge_plan()` reads the bridge strip's current handles, so the bridge
+    can be lopsided (`CutPlan(cut, N, take_a, take_b)`). `sequencer.glide_cut_update`
+    regenerates it on the same channel, then deletes the old `bridge_*.png` files.
+  - `make_bridge()` is shared by both operators and always writes to a new folder.
 - The maintainer's own Blender is 5.2. Their first install was the plain 0.1.0 zip with no
   onnxruntime, so it silently fell back to flow, which looks like a cross-dissolve on
   head moves.

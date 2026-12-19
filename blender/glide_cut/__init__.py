@@ -35,6 +35,7 @@ import numpy as np
 from bpy.props import EnumProperty, IntProperty, StringProperty
 
 from .glidecut import ENGINES, available_engines, bridge_frames, plan_cut
+from .glidecut.core import CutPlan
 from .glidecut.imageio import write_png
 
 ADDON_ID = __package__
@@ -258,6 +259,160 @@ def engine_items(self, context):
     ]
 
 
+def make_bridge(op, context, a, b, plan, engine, channel=None):
+    """Render the two key frames, interpolate, and add the bridge image strip. None on error."""
+    scene = context.scene
+    cut = plan.cut
+    p = prefs()
+    model = model_path()
+    work = p.work_size if p else 640
+
+    if bpy.data.filepath:
+        root = bpy.path.abspath("//glidecut_frames")
+    else:
+        root = os.path.join(tempfile.gettempdir(), "glidecut_frames")
+    # a fresh folder every time, so Update Bridge never writes into the folder it then tidies
+    base = os.path.join(root, f"{bpy.path.clean_name(scene.name)}_cut{cut}_{int(time.time())}")
+    out, n = base, 1
+    while os.path.exists(out):
+        n += 1
+        out = f"{base}_{n}"
+    os.makedirs(out, exist_ok=True)
+
+    wm = context.window_manager
+    wm.progress_begin(0, 3)
+    try:
+        img_a = render_strip_frame(scene, a, plan.key_a, os.path.join(out, "key_a.bmp"))
+        wm.progress_update(1)
+        img_b = render_strip_frame(scene, b, plan.key_b, os.path.join(out, "key_b.bmp"))
+        wm.progress_update(2)
+        frames, info = bridge_frames(img_a, img_b, times=plan.times(), engine=engine,
+                                     model=model, work_size=work)
+        names = []
+        for i, f in enumerate(frames, 1):
+            n = f"bridge_{i:04d}.png"
+            write_png(os.path.join(out, n), f)
+            names.append(n)
+        for k in ("key_a.bmp", "key_b.bmp"):
+            try:
+                os.remove(os.path.join(out, k))
+            except OSError:
+                pass
+    except Exception as e:
+        op.report({"ERROR"}, f"Glidecut failed: {e}")
+        return None
+    finally:
+        wm.progress_end()
+
+    ch = channel or free_channel_above(scene, max(a.channel, b.channel), plan.start, plan.end)
+    first = os.path.join(out, names[0])
+    if bpy.data.filepath:
+        first = bpy.path.relpath(first)
+    strips = sed_strips(scene.sequence_editor)
+    s = strips.new_image(name=f"Glidecut {cut}", filepath=first, channel=ch, frame_start=plan.start)
+    for n in names[1:]:
+        s.elements.append(n)
+    try:
+        s.blend_type = "REPLACE"
+    except (TypeError, AttributeError):
+        pass
+    if hasattr(s, "color_tag"):
+        s.color_tag = "COLOR_05"
+    s["glidecut"] = json.dumps({"cut": cut, "frames": plan.frames, "take_a": plan.take_a,
+                                 "take_b": plan.take_b, "engine": info["engine"],
+                                 "a": a.name, "b": b.name})
+    ok, why = ai_status()
+    hint = "" if info["engine"] == "rife" or ok else f" - {why}, see add-on preferences"
+    op.report({"INFO"}, f"Glidecut: {plan.frames} frames ({info['engine']}, {info['seconds']} s) "
+                          f"on channel {ch}{hint}")
+    return s
+
+
+def bridge_info(strip):
+    try:
+        return json.loads(strip["glidecut"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def bridge_plan(scene, strip):
+    """(a, b, plan, problem) for a bridge strip as it now sits on the timeline.
+
+    The user may have dragged either edge: the plan follows the strip's handles, so the
+    bridge can be lopsided (more frames before the cut than after, or the other way)."""
+    meta = bridge_info(strip)
+    if not meta:
+        return None, None, None, "not a Glidecut bridge"
+    strips = {s.name: s for s in sed_strips(scene.sequence_editor)}
+    a, b = strips.get(meta.get("a")), strips.get(meta.get("b"))
+    if not a or not b:
+        return None, None, None, "its two clips were renamed or deleted"
+    if s_end(a) != s_start(b):
+        return None, None, None, "its two clips no longer meet at a cut"
+    cut = s_end(a)
+    start, end = s_start(strip), s_end(strip)
+    take_a, take_b = cut - start, end - cut
+    if take_a < 0 or take_b < 0:
+        return None, None, None, "the bridge no longer covers the cut"
+    if start - 1 < s_start(a):
+        return None, None, None, f"too long before the cut (at most {cut - s_start(a) - 1} frames)"
+    if end >= s_end(b):
+        return None, None, None, f"too long after the cut (at most {s_end(b) - cut - 1} frames)"
+    return a, b, CutPlan(cut, take_a + take_b, take_a, take_b), None
+
+
+def bridge_changed(strip, plan) -> bool:
+    meta = bridge_info(strip) or {}
+    return (plan is not None and (plan.take_a != meta.get("take_a") or plan.take_b != meta.get("take_b")
+                                  or len(strip.elements) != plan.frames))
+
+
+class SEQUENCER_OT_glide_cut_update(bpy.types.Operator):
+    """Regenerate the selected Glidecut bridge to fit its current length on the timeline
+(drag either edge of the bridge strip first)"""
+
+    bl_idname = "sequencer.glide_cut_update"
+    bl_label = "Update Bridge"
+    bl_options = {"REGISTER", "UNDO"}
+
+    engine: EnumProperty(name="Engine", items=engine_items)
+
+    @classmethod
+    def poll(cls, context):
+        sed = context.scene.sequence_editor if context.scene else None
+        st = sed.active_strip if sed else None
+        return st is not None and bridge_info(st) is not None
+
+    def execute(self, context):
+        scene = context.scene
+        br = scene.sequence_editor.active_strip
+        a, b, plan, problem = bridge_plan(scene, br)
+        if problem:
+            self.report({"ERROR"}, f"Can't update the bridge: {problem}")
+            return {"CANCELLED"}
+        old_dir = bpy.path.abspath(br.directory)
+        old_files = [e.filename for e in br.elements]
+        channel = br.channel
+        sed_strips(scene.sequence_editor).remove(br)
+        s = make_bridge(self, context, a, b, plan, self.engine, channel=channel)
+        if s is None:
+            return {"CANCELLED"}
+        s.select = True
+        scene.sequence_editor.active_strip = s
+        # tidy up the old frames, only the ones this add-on wrote
+        for f in old_files:
+            if f.startswith("bridge_") and f.endswith(".png"):
+                try:
+                    os.remove(os.path.join(old_dir, f))
+                except OSError:
+                    pass
+        try:
+            os.rmdir(old_dir)
+        except OSError:
+            pass
+        return {"FINISHED"}
+
+
 class SEQUENCER_OT_glide_cut(bpy.types.Operator):
     """Fill the jump cut with interpolated in-between frames on the channel above"""
 
@@ -265,7 +420,7 @@ class SEQUENCER_OT_glide_cut(bpy.types.Operator):
     bl_label = "Glidecut"
     bl_options = {"REGISTER", "UNDO"}
 
-    frames: IntProperty(name="Frames", default=6, min=1, max=48,
+    frames: IntProperty(name="Frames", default=6, min=1, max=48, options={"SKIP_SAVE"},
                         description="Length of the bridge, centred on the cut (2-8 works best)")
     engine: EnumProperty(name="Engine", items=engine_items)
 
@@ -273,11 +428,6 @@ class SEQUENCER_OT_glide_cut(bpy.types.Operator):
     def poll(cls, context):
         return context.scene is not None and context.scene.sequence_editor is not None
 
-    def invoke(self, context, event):
-        p = prefs()
-        if p:
-            self.frames = p.default_frames
-        return self.execute(context)
 
     def execute(self, context):
         scene = context.scene
@@ -287,65 +437,17 @@ class SEQUENCER_OT_glide_cut(bpy.types.Operator):
             return {"CANCELLED"}
         a, b = pair
         cut = s_end(a)
+        # Not given (button, menu): use the sidebar's Frames box, which defaults to the
+        # preference. Given (script, or changed in the Adjust Last Operation panel): use it,
+        # and the box follows the last length used.
+        if not self.properties.is_property_set("frames"):
+            self.frames = scene.glidecut_frames
+        scene.glidecut_frames = self.frames
         plan = plan_cut(cut, self.frames, len_a=s_end(a) - s_start(a), len_b=s_end(b) - s_start(b))
 
-        p = prefs()
-        model = model_path()
-        work = p.work_size if p else 640
-
-        if bpy.data.filepath:
-            root = bpy.path.abspath("//glidecut_frames")
-        else:
-            root = os.path.join(tempfile.gettempdir(), "glidecut_frames")
-        out = os.path.join(root, f"{bpy.path.clean_name(scene.name)}_cut{cut}_{int(time.time())}")
-        os.makedirs(out, exist_ok=True)
-
-        wm = context.window_manager
-        wm.progress_begin(0, 3)
-        try:
-            img_a = render_strip_frame(scene, a, plan.key_a, os.path.join(out, "key_a.bmp"))
-            wm.progress_update(1)
-            img_b = render_strip_frame(scene, b, plan.key_b, os.path.join(out, "key_b.bmp"))
-            wm.progress_update(2)
-            frames, info = bridge_frames(img_a, img_b, times=plan.times(), engine=self.engine,
-                                         model=model, work_size=work)
-            names = []
-            for i, f in enumerate(frames, 1):
-                n = f"bridge_{i:04d}.png"
-                write_png(os.path.join(out, n), f)
-                names.append(n)
-            for k in ("key_a.bmp", "key_b.bmp"):
-                try:
-                    os.remove(os.path.join(out, k))
-                except OSError:
-                    pass
-        except Exception as e:
-            self.report({"ERROR"}, f"Glidecut failed: {e}")
+        s = make_bridge(self, context, a, b, plan, self.engine)
+        if s is None:
             return {"CANCELLED"}
-        finally:
-            wm.progress_end()
-
-        ch = free_channel_above(scene, max(a.channel, b.channel), plan.start, plan.end)
-        first = os.path.join(out, names[0])
-        if bpy.data.filepath:
-            first = bpy.path.relpath(first)
-        strips = sed_strips(scene.sequence_editor)
-        s = strips.new_image(name=f"Glidecut {cut}", filepath=first, channel=ch, frame_start=plan.start)
-        for n in names[1:]:
-            s.elements.append(n)
-        try:
-            s.blend_type = "REPLACE"
-        except (TypeError, AttributeError):
-            pass
-        if hasattr(s, "color_tag"):
-            s.color_tag = "COLOR_05"
-        s["glidecut"] = json.dumps({"cut": cut, "frames": plan.frames, "take_a": plan.take_a,
-                                     "take_b": plan.take_b, "engine": info["engine"],
-                                     "a": a.name, "b": b.name})
-        ok, why = ai_status()
-        hint = "" if info["engine"] == "rife" or ok else f" - {why}, see add-on preferences"
-        self.report({"INFO"}, f"Glidecut: {plan.frames} frames ({info['engine']}, {info['seconds']} s) "
-                              f"on channel {ch}{hint}")
         return {"FINISHED"}
 
 
@@ -418,8 +520,22 @@ class SEQUENCER_PT_glide_cut(bpy.types.Panel):
         col = self.layout.column()
         pair = find_cut(context.scene) if context.scene and context.scene.sequence_editor else None
         col.label(text=f"Cut at frame {s_end(pair[0])}" if pair else "No cut selected", icon="SEQ_SEQUENCER")
+        col.prop(context.scene, "glidecut_frames")
         col.operator(SEQUENCER_OT_glide_cut.bl_idname, icon="IPO_EASE_IN_OUT")
         col.label(text="Bridge goes on the channel above.")
+        sed = context.scene.sequence_editor if context.scene else None
+        br = sed.active_strip if sed else None
+        if br is not None and bridge_info(br):
+            box = col.box()
+            _a, _b, plan, problem = bridge_plan(context.scene, br)
+            if problem:
+                box.label(text=f"Bridge: {problem}", icon="ERROR")
+            else:
+                box.label(text=f"Bridge: {plan.frames} frames ({plan.take_a} before, {plan.take_b} after the cut)")
+                if bridge_changed(br, plan):
+                    box.label(text="Stretched: update to regenerate", icon="INFO")
+            box.label(text="Drag its edges to stretch it, then:")
+            box.operator(SEQUENCER_OT_glide_cut_update.bl_idname, icon="FILE_REFRESH")
         ok, why = ai_status()
         col.separator()
         col.label(text=why if ok else why + " (uses optical flow)", icon="CHECKMARK" if ok else "ERROR")
@@ -430,12 +546,31 @@ class SEQUENCER_PT_glide_cut(bpy.types.Panel):
 def menu_func(self, context):
     self.layout.separator()
     self.layout.operator(SEQUENCER_OT_glide_cut.bl_idname, icon="IPO_EASE_IN_OUT")
+    self.layout.operator(SEQUENCER_OT_glide_cut_update.bl_idname, icon="FILE_REFRESH")
 
 
-CLASSES = (GlidecutPrefs, GLIDECUT_OT_install, SEQUENCER_OT_glide_cut, SEQUENCER_PT_glide_cut)
+CLASSES = (GlidecutPrefs, GLIDECUT_OT_install, SEQUENCER_OT_glide_cut, SEQUENCER_OT_glide_cut_update,
+           SEQUENCER_PT_glide_cut)
+
+
+def _get_frames(scene):
+    # Stored per scene (saved in the .blend); until set, the preference's default.
+    v = scene.get("glidecut_frames_value")
+    if v is None:
+        p = prefs()
+        v = p.default_frames if p else 6
+    return int(v)
+
+
+def _set_frames(scene, value):
+    scene["glidecut_frames_value"] = int(value)
 
 
 def register():
+    bpy.types.Scene.glidecut_frames = IntProperty(
+        name="Frames", min=1, max=48, get=_get_frames, set=_set_frames,
+        description="Length of the bridge in frames, centred on the cut: half come off the end "
+                    "of the first clip, half off the start of the second (4-8 works best)")
     add_deps_to_path()
     for c in CLASSES:
         bpy.utils.register_class(c)
@@ -443,6 +578,7 @@ def register():
 
 
 def unregister():
+    del bpy.types.Scene.glidecut_frames
     bpy.types.SEQUENCER_MT_strip.remove(menu_func)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

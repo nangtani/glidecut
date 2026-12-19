@@ -62,4 +62,47 @@ mid = glide_cut.render_strip_frame(scene, br, 50, os.path.join(d, "chk_mid.bmp")
 da, db, dab = np.abs(mid - key_a).mean(), np.abs(mid - key_b).mean(), np.abs(key_a - key_b).mean()
 print(f"mid vs A {da:.4f}  mid vs B {db:.4f}  A vs B {dab:.4f}")
 assert da < dab and db < dab, "bridge frame is not between the two key frames"
+# Frames box: defaults to 6, follows the last run, and drives a run started from the UI.
+assert scene.glidecut_frames == 6, scene.glidecut_frames
+scene.glidecut_frames = 4
+for s in glide_cut.sed_strips(sed):
+    s.select = s.name in ("A", "B")
+res = bpy.ops.sequencer.glide_cut("INVOKE_DEFAULT", engine=ENGINE)
+assert res == {"FINISHED"}, res
+new = [s for s in glide_cut.sed_strips(sed) if s.name.startswith("Glidecut") and s != br]
+assert len(new) == 1 and len(new[0].elements) == 4, [(s.name, len(s.elements)) for s in new]
+assert glide_cut.s_start(new[0]) == 49 and glide_cut.s_end(new[0]) == 53, (glide_cut.s_start(new[0]), glide_cut.s_end(new[0]))
+bpy.ops.sequencer.glide_cut(frames=8, engine=ENGINE)
+assert scene.glidecut_frames == 8, scene.glidecut_frames
+print("frames box: ok")
+
+# Stretch: drag the first bridge's edges (2 more before the cut, 1 more after), then update.
+def put(strip, left, right):
+    setattr(strip, "left_handle" if hasattr(strip, "left_handle") else "frame_final_start", left)
+    setattr(strip, "right_handle" if hasattr(strip, "right_handle") else "frame_final_end", right)
+for s in glide_cut.sed_strips(sed):
+    s.select = False
+put(br, 46, 55)
+assert (glide_cut.s_start(br), glide_cut.s_end(br)) == (46, 55), (glide_cut.s_start(br), glide_cut.s_end(br))
+ch = br.channel
+_a, _b, plan, problem = glide_cut.bridge_plan(scene, br)
+assert problem is None and (plan.take_a, plan.take_b, plan.frames) == (5, 4, 9), (problem, plan)
+assert glide_cut.bridge_changed(br, plan)
+sed.active_strip = br
+br.select = True
+res = bpy.ops.sequencer.glide_cut_update(engine=ENGINE)
+assert res == {"FINISHED"}, res
+up = sed.active_strip
+import json
+meta = json.loads(up["glidecut"])
+print("updated:", up.name, up.channel, glide_cut.s_start(up), glide_cut.s_end(up), len(up.elements), meta)
+assert up.channel == ch and glide_cut.s_start(up) == 46 and glide_cut.s_end(up) == 55 and len(up.elements) == 9
+assert (meta["take_a"], meta["take_b"]) == (5, 4)
+assert not glide_cut.bridge_changed(up, glide_cut.bridge_plan(scene, up)[2])
+frames_ok = [os.path.isfile(os.path.join(bpy.path.abspath(up.directory), e.filename)) for e in up.elements]
+assert all(frames_ok), frames_ok
+# too long: past the start of clip A must be refused, not crash
+put(up, 1, 55)
+assert glide_cut.bridge_plan(scene, up)[3], "expected a problem for an over-long bridge"
+print("stretch: ok")
 print("PASS")
