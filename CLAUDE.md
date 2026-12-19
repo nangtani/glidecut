@@ -43,7 +43,7 @@ file is the working context.
 ```
 python build.py
 "<blender python>" -I tests/test_engine.py
-blender --factory-startup --command extension validate dist/glide_cut-0.1.0.zip
+blender --factory-startup --command extension validate dist/glide_cut-0.1.1.zip
 blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.mov [engine]
 "<blender python>" -I tests/test_rife.py <deps dir> <model.onnx>
 "<blender python>" -I tests/verify_mlt.py <melt bin dir> <before.mlt|kdenlive> <after> <cut frame> <N>
@@ -62,7 +62,23 @@ blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.
   Make them by putting one source in two playlist entries with a gap in source time. A
   Kdenlive project should be re-saved by Kdenlive itself so the format is genuine.
 - Git-ignored local extras: `.deps/` (onnxruntime 1.32, installed with
-  `pip --target`), `models/rife_v4.25.onnx`.
+  `pip --target`), `models/rife_v4.25.onnx`, and `wheels/` for the AI build.
+- `python build.py --ai` also makes `dist/glide_cut-ai-<ver>.zip`. It contains the add-on,
+  onnxruntime wheels (Blender installs them at install time) and the model, so the user can
+  install one file. `wheels/` holds onnxruntime 1.32.0 cp313 for win_amd64 and
+  manylinux_2_28_x86_64, plus flatbuffers, packaging and protobuf (the pure-Python
+  wheel). Get them with
+  `pip download --only-binary=:all: --python-version 3.13 --platform <tag> onnxruntime==1.32.0`.
+  Leave numpy out, because Blender ships its own. Blender 5.2+ only, since that is
+  Python 3.13; 4.x is 3.11. Tested by installing into a throwaway profile
+  (`BLENDER_USER_RESOURCES` and the other `BLENDER_USER_*` variables pointed at a temp
+  folder), then running `tests/test_blender.py` against the installed module.
+- The add-on finds its model in this order: the preference, then `$GLIDECUT_MODEL`,
+  then a `.onnx` in its own `models/` folder. The sidebar and preferences show
+  `ai_status()`: "AI on (RIFE)", or what is missing.
+- The maintainer's own Blender is 5.2. Their first install was the plain 0.1.0 zip with no
+  onnxruntime, so it silently fell back to flow, which looks like a cross-dissolve on
+  head moves.
 
 ## AI model
 

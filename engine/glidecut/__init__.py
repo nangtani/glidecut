@@ -22,4 +22,4 @@ from .core import (  # noqa: F401
     resolve_engine,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"

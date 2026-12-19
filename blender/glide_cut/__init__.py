@@ -50,9 +50,11 @@ def deps_dir() -> str:
 
 
 def add_deps_to_path():
+    # Appended, not prepended: Blender's own packages (numpy above all) must win over the
+    # copies pip puts in this folder as onnxruntime's dependencies.
     d = deps_dir()
     if d and d not in sys.path:
-        sys.path.insert(0, d)
+        sys.path.append(d)
 
 
 def prefs():
@@ -207,9 +209,41 @@ def render_strip_frame(scene, strip, frame, path):
 # --------------------------------------------------------------------------- operator
 
 
+def bundled_model() -> str | None:
+    """A RIFE .onnx shipped inside the add-on (the all-in-one AI build), if any."""
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
+    if os.path.isdir(d):
+        for f in sorted(os.listdir(d)):
+            if f.lower().endswith(".onnx"):
+                return os.path.join(d, f)
+    return None
+
+
+def model_path() -> str | None:
+    """Model to use: the one chosen in preferences, else $GLIDECUT_MODEL, else the bundled one."""
+    p = prefs()
+    if p and p.model_path:
+        return bpy.path.abspath(p.model_path)
+    return os.environ.get("GLIDECUT_MODEL") or bundled_model()
+
+
+def ai_status() -> tuple[bool, str]:
+    """Whether the AI engine can run, and if not, the one thing to fix first."""
+    import importlib.util
+
+    if importlib.util.find_spec("onnxruntime") is None:
+        return False, "AI off: onnxruntime not installed"
+    m = model_path()
+    if not m:
+        return False, "AI off: no RIFE model file chosen"
+    if not os.path.isfile(m):
+        return False, "AI off: model file not found"
+    return True, "AI on (RIFE)"
+
+
 def engine_items(self, context):
     p = prefs()
-    model = bpy.path.abspath(p.model_path) if p and p.model_path else os.environ.get("GLIDECUT_MODEL")
+    model = model_path()
     avail = set(available_engines(model))
     label = {
         "auto": "Auto (best available)",
@@ -256,7 +290,7 @@ class SEQUENCER_OT_glide_cut(bpy.types.Operator):
         plan = plan_cut(cut, self.frames, len_a=s_end(a) - s_start(a), len_b=s_end(b) - s_start(b))
 
         p = prefs()
-        model = bpy.path.abspath(p.model_path) if p and p.model_path else os.environ.get("GLIDECUT_MODEL")
+        model = model_path()
         work = p.work_size if p else 640
 
         if bpy.data.filepath:
@@ -308,8 +342,10 @@ class SEQUENCER_OT_glide_cut(bpy.types.Operator):
         s["glidecut"] = json.dumps({"cut": cut, "frames": plan.frames, "take_a": plan.take_a,
                                      "take_b": plan.take_b, "engine": info["engine"],
                                      "a": a.name, "b": b.name})
+        ok, why = ai_status()
+        hint = "" if info["engine"] == "rife" or ok else f" - {why}, see add-on preferences"
         self.report({"INFO"}, f"Glidecut: {plan.frames} frames ({info['engine']}, {info['seconds']} s) "
-                              f"on channel {ch}")
+                              f"on channel {ch}{hint}")
         return {"FINISHED"}
 
 
@@ -347,7 +383,8 @@ class GlidecutPrefs(bpy.types.AddonPreferences):
     bl_idname = ADDON_ID
 
     model_path: StringProperty(name="RIFE model (.onnx)", subtype="FILE_PATH",
-                               description="A RIFE v4.x ONNX export, enables the AI engine")
+                               description="A RIFE v4.x ONNX export, enables the AI engine. "
+                                           "Leave empty to use the model bundled with the AI build")
     default_frames: IntProperty(name="Default frames", default=6, min=1, max=48)
     work_size: IntProperty(name="Flow resolution", default=640, min=160, max=2048,
                            description="Longest side used for optical-flow estimation")
@@ -358,9 +395,12 @@ class GlidecutPrefs(bpy.types.AddonPreferences):
         col.prop(self, "work_size")
         col.separator()
         col.label(text="AI engine (optional): onnxruntime + a RIFE v4.x .onnx model (vs-mlrt rife_v2 export)")
+        ok, why = ai_status()
+        col.label(text=why, icon="CHECKMARK" if ok else "ERROR")
         col.prop(self, "model_path")
-        model = bpy.path.abspath(self.model_path) if self.model_path else None
-        col.label(text="Available engines: " + ", ".join(available_engines(model)))
+        col.label(text="Available engines: " + ", ".join(available_engines(model_path())))
+        if bundled_model() and not self.model_path:
+            col.label(text="Using the RIFE model bundled with this add-on")
         row = col.row()
         row.operator("glidecut.install_package", text="Install onnxruntime").package = "onnxruntime"
         row.operator("glidecut.install_package", text="Install OpenVINO runtime").package = "onnxruntime-openvino"
@@ -380,6 +420,11 @@ class SEQUENCER_PT_glide_cut(bpy.types.Panel):
         col.label(text=f"Cut at frame {s_end(pair[0])}" if pair else "No cut selected", icon="SEQ_SEQUENCER")
         col.operator(SEQUENCER_OT_glide_cut.bl_idname, icon="IPO_EASE_IN_OUT")
         col.label(text="Bridge goes on the channel above.")
+        ok, why = ai_status()
+        col.separator()
+        col.label(text=why if ok else why + " (uses optical flow)", icon="CHECKMARK" if ok else "ERROR")
+        if not ok:
+            col.operator("preferences.addon_show", text="Set up AI", icon="PREFERENCES").module = ADDON_ID
 
 
 def menu_func(self, context):

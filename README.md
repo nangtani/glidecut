@@ -6,8 +6,8 @@ Cut. One engine, three front ends:
 
 | Editor | How it hooks in | Package |
 |---|---|---|
-| **Blender** 4.2–5.x (VSE) | Real add-on: *Strip > Glidecut* and a *Glidecut* sidebar tab | `dist/glide_cut-0.1.0.zip` |
-| **Kdenlive** 26.x / **Shotcut** 26.x | Neither has a plugin API that can make frames, so a tool edits the saved project (`.kdenlive` / `.mlt`) | `dist/glidecut-kdenlive-0.1.0.zip` |
+| **Blender** 4.2–5.x (VSE) | Real add-on: *Strip > Glidecut* and a *Glidecut* sidebar tab | `dist/glide_cut-0.1.1.zip` |
+| **Kdenlive** 26.x / **Shotcut** 26.x | Neither has a plugin API that can make frames, so a tool edits the saved project (`.kdenlive` / `.mlt`) | `dist/glidecut-kdenlive-0.1.1.zip` |
 | **FilmCraft** | No plugin host yet: specification for an `ai_morph_cut` transition | `filmcraft/SPEC.md` |
 
 Works on Windows and Linux (and macOS). No GPU needed.
@@ -45,7 +45,7 @@ roughly the same place on both sides come out best.
 ## Blender
 
 1. *Edit > Preferences > Get Extensions > (menu) Install from Disk…* and pick
-   `glide_cut-0.1.0.zip`. On Blender 4.1 or older use *Add-ons > Install*.
+   `glide_cut-0.1.1.zip`. On Blender 4.1 or older use *Add-ons > Install*.
 2. In the Video Sequencer, select the two strips either side of a jump cut (or put the
    playhead on it), then choose *Strip > Glidecut*, or use the *Glidecut* tab in
    the sidebar (N).
@@ -54,13 +54,25 @@ roughly the same place on both sides come out best.
    in `glidecut_frames/` next to the .blend file (or in a temp folder if the .blend
    is unsaved).
 
-Optional AI: in the add-on's preferences click **Install onnxruntime** (or the
-OpenVINO build, which is faster on Intel CPUs) and set **RIFE model (.onnx)**. Packages
-go into the add-on's own folder, not into Blender itself.
+**Easiest: the AI build.** `glide_cut-ai-0.1.1.zip` (about 66 MB, made with
+`python build.py --ai`) has the AI engine and the RIFE model inside. Install it the same
+way, and Blender installs the AI runtime itself; there is nothing else to set up. It needs
+Blender 5.2 or newer on Windows or Linux (64-bit). It replaces the plain add-on if that is
+installed.
+
+**Turning on the AI engine by hand** (plain zip). Without it you get optical flow, which turns into a
+cross-dissolve wherever the head moves a lot. The sidebar tab says *AI on (RIFE)* or what
+is missing.
+
+1. *Edit > Preferences > Add-ons > Glidecut*: click **Install onnxruntime** (needs
+   internet once). Packages go into the add-on's own folder, not into Blender itself.
+2. Set **RIFE model (.onnx)** to the `rife_v2/rife_v4.25.onnx` file (see Engines above).
+3. The preferences line turns to *AI on (RIFE)*. Restart Blender if it still says
+   onnxruntime is missing.
 
 ## Kdenlive / Shotcut
 
-Unzip `glidecut-kdenlive-0.1.0.zip` anywhere, **save and close the project**, then:
+Unzip `glidecut-kdenlive-0.1.1.zip` anywhere, **save and close the project**, then:
 
 ```
 glidecut-kdenlive.cmd                       (Windows, opens a small window)
