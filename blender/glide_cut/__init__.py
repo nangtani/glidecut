@@ -1,0 +1,403 @@
+"""Glidecut for Blender's Video Sequencer.
+
+Select the two strips either side of a jump cut (or put the playhead on the cut)
+and run Strip > Glidecut (or the Glidecut tab in the sidebar).  The add-on:
+
+  1. renders the last kept frame before the cut and the first kept frame after it,
+     each with only that strip visible (so strip effects/transforms are included);
+  2. makes N in-between frames with the Glidecut engine (AI RIFE if installed,
+     otherwise optical flow, otherwise a dissolve);
+  3. adds them as an image strip on the channel above, centred on the cut.
+
+Nothing on the original strips is changed; delete the bridge strip to undo.
+"""
+
+bl_info = {  # for Blender < 4.2 (legacy add-on install)
+    "name": "Glidecut",
+    "author": "Glidecut contributors",
+    "version": (0, 1, 0),
+    "blender": (3, 6, 0),
+    "location": "Sequencer > Strip > Glidecut, and Sidebar > Glidecut",
+    "description": "Hide jump cuts with interpolated in-between frames (optional AI)",
+    "category": "Sequencer",
+}
+
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+import bpy
+import numpy as np
+from bpy.props import EnumProperty, IntProperty, StringProperty
+
+from .glidecut import ENGINES, available_engines, bridge_frames, plan_cut
+from .glidecut.imageio import write_png
+
+ADDON_ID = __package__
+
+# --------------------------------------------------------------------------- deps
+
+
+def deps_dir() -> str:
+    try:
+        return bpy.utils.extension_path_user(ADDON_ID, path="deps", create=True)
+    except Exception:
+        return bpy.utils.user_resource("SCRIPTS", path="glidecut_deps", create=True)
+
+
+def add_deps_to_path():
+    d = deps_dir()
+    if d and d not in sys.path:
+        sys.path.insert(0, d)
+
+
+def prefs():
+    try:
+        return bpy.context.preferences.addons[ADDON_ID].preferences
+    except (KeyError, AttributeError):
+        return None
+
+
+# --------------------------------------------------------------------------- strips (API 3.6 .. 5.x)
+
+
+def sed_strips(sed, all_levels=False):
+    for name in (("strips_all", "sequences_all") if all_levels else ("strips", "sequences")):
+        s = getattr(sed, name, None)
+        if s is not None:
+            return s
+    raise RuntimeError("cannot find the strip collection in this Blender version")
+
+
+def s_start(s):  # Blender 5.x: left_handle; older: frame_final_start
+    v = getattr(s, "left_handle", None)
+    return int(s.frame_final_start if v is None else v)
+
+
+def s_end(s):  # exclusive
+    v = getattr(s, "right_handle", None)
+    return int(s.frame_final_end if v is None else v)
+
+
+VISUAL_SKIP = {"SOUND"}
+
+
+def find_cut(scene, selected_only=True):
+    """Return (strip_a, strip_b) meeting at a cut on the same channel."""
+    sed = scene.sequence_editor
+    strips = [s for s in sed_strips(sed) if s.type not in VISUAL_SKIP]
+    pool = [s for s in strips if s.select] if selected_only else strips
+    pairs = []
+    for a in pool:
+        for b in pool:
+            if a is not b and a.channel == b.channel and s_end(a) == s_start(b):
+                pairs.append((a, b))
+    if not pairs and selected_only:
+        return find_cut(scene, selected_only=False)
+    if not pairs:
+        return None
+    f = scene.frame_current
+    return min(pairs, key=lambda p: abs(s_end(p[0]) - f))
+
+
+def free_channel_above(scene, ch, start, end):
+    strips = list(sed_strips(scene.sequence_editor))
+    c = ch + 1
+    while c <= 128:
+        if not any(s.channel == c and s_start(s) < end and s_end(s) > start for s in strips):
+            return c
+        c += 1
+    raise RuntimeError("no free channel above the cut")
+
+
+# --------------------------------------------------------------------------- frame grab
+
+
+def read_bmp(path):
+    with open(path, "rb") as f:
+        d = f.read()
+    off = struct.unpack_from("<I", d, 10)[0]
+    w, h = struct.unpack_from("<ii", d, 18)
+    bpp = struct.unpack_from("<H", d, 28)[0]
+    if bpp not in (24, 32):
+        raise RuntimeError(f"unexpected BMP depth {bpp}")
+    c = bpp // 8
+    stride = (w * c + 3) & ~3
+    rows = np.frombuffer(d, np.uint8, stride * abs(h), off).reshape(abs(h), stride)[:, : w * c]
+    img = rows.reshape(abs(h), w, c)[:, :, 2::-1]  # BGR(A) -> RGB
+    if h > 0:
+        img = img[::-1]  # bottom-up
+    return img.astype(np.float32) / 255.0
+
+
+def render_strip_frame(scene, strip, frame, path):
+    """Render one timeline frame with only `strip` visible, as display-referred sRGB."""
+    r = scene.render
+    vs = scene.view_settings
+    saved = {
+        "frame": scene.frame_current,
+        "filepath": r.filepath,
+        "fmt": r.image_settings.file_format,
+        "mode": r.image_settings.color_mode,
+        "pct": r.resolution_percentage,
+        "seq": r.use_sequencer,
+        "comp": r.use_compositing,
+        "vt": vs.view_transform,
+        "look": vs.look,
+        "exp": vs.exposure,
+        "gamma": vs.gamma,
+        "curve": vs.use_curve_mapping,
+    }
+    all_strips = list(sed_strips(scene.sequence_editor, all_levels=True))
+    mutes = {s.name: s.mute for s in all_strips}
+    keep = {strip.name}
+    # keep a meta/effect strip's inputs visible
+    for attr in ("input_1", "input_2"):
+        inp = getattr(strip, attr, None)
+        if inp is not None:
+            keep.add(inp.name)
+    if strip.type == "META":
+        keep.update(s.name for s in sed_strips(strip, all_levels=False))
+    try:
+        for s in all_strips:
+            s.mute = s.name not in keep
+        r.image_settings.file_format = "BMP"
+        r.image_settings.color_mode = "RGB"
+        r.resolution_percentage = 100
+        r.use_sequencer = True
+        r.use_compositing = False
+        vs.view_transform = "Standard"
+        try:
+            vs.look = "None"
+        except TypeError:
+            pass
+        vs.exposure, vs.gamma, vs.use_curve_mapping = 0.0, 1.0, False
+        scene.frame_set(frame)
+        r.filepath = path
+        bpy.ops.render.render(write_still=True, scene=scene.name)
+    finally:
+        for s in all_strips:
+            s.mute = mutes[s.name]
+        r.filepath = saved["filepath"]
+        r.image_settings.file_format = saved["fmt"]
+        r.image_settings.color_mode = saved["mode"]
+        r.resolution_percentage = saved["pct"]
+        r.use_sequencer = saved["seq"]
+        r.use_compositing = saved["comp"]
+        vs.view_transform = saved["vt"]
+        try:
+            vs.look = saved["look"]
+        except TypeError:
+            pass
+        vs.exposure, vs.gamma, vs.use_curve_mapping = saved["exp"], saved["gamma"], saved["curve"]
+        scene.frame_set(saved["frame"])
+    if not os.path.isfile(path):
+        # Blender appends the extension when "use_file_extension" is on
+        for p in (path + ".bmp",):
+            if os.path.isfile(p):
+                return read_bmp(p)
+        raise RuntimeError("render produced no file")
+    return read_bmp(path)
+
+
+# --------------------------------------------------------------------------- operator
+
+
+def engine_items(self, context):
+    p = prefs()
+    model = bpy.path.abspath(p.model_path) if p and p.model_path else os.environ.get("GLIDECUT_MODEL")
+    avail = set(available_engines(model))
+    label = {
+        "auto": "Auto (best available)",
+        "rife": "AI (RIFE)",
+        "cvflow": "Optical flow (OpenCV)",
+        "flow": "Optical flow (built-in)",
+        "dissolve": "Cross dissolve",
+    }
+    return [
+        (e, label[e] + ("" if e == "auto" or e in avail else "  - not installed"), "")
+        for e in ENGINES
+    ]
+
+
+class SEQUENCER_OT_glide_cut(bpy.types.Operator):
+    """Fill the jump cut with interpolated in-between frames on the channel above"""
+
+    bl_idname = "sequencer.glide_cut"
+    bl_label = "Glidecut"
+    bl_options = {"REGISTER", "UNDO"}
+
+    frames: IntProperty(name="Frames", default=6, min=1, max=48,
+                        description="Length of the bridge, centred on the cut (2-8 works best)")
+    engine: EnumProperty(name="Engine", items=engine_items)
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene is not None and context.scene.sequence_editor is not None
+
+    def invoke(self, context, event):
+        p = prefs()
+        if p:
+            self.frames = p.default_frames
+        return self.execute(context)
+
+    def execute(self, context):
+        scene = context.scene
+        pair = find_cut(scene)
+        if not pair:
+            self.report({"ERROR"}, "No cut found: select two touching strips on one channel")
+            return {"CANCELLED"}
+        a, b = pair
+        cut = s_end(a)
+        plan = plan_cut(cut, self.frames, len_a=s_end(a) - s_start(a), len_b=s_end(b) - s_start(b))
+
+        p = prefs()
+        model = bpy.path.abspath(p.model_path) if p and p.model_path else os.environ.get("GLIDECUT_MODEL")
+        work = p.work_size if p else 640
+
+        if bpy.data.filepath:
+            root = bpy.path.abspath("//glidecut_frames")
+        else:
+            root = os.path.join(tempfile.gettempdir(), "glidecut_frames")
+        out = os.path.join(root, f"{bpy.path.clean_name(scene.name)}_cut{cut}_{int(time.time())}")
+        os.makedirs(out, exist_ok=True)
+
+        wm = context.window_manager
+        wm.progress_begin(0, 3)
+        try:
+            img_a = render_strip_frame(scene, a, plan.key_a, os.path.join(out, "key_a.bmp"))
+            wm.progress_update(1)
+            img_b = render_strip_frame(scene, b, plan.key_b, os.path.join(out, "key_b.bmp"))
+            wm.progress_update(2)
+            frames, info = bridge_frames(img_a, img_b, times=plan.times(), engine=self.engine,
+                                         model=model, work_size=work)
+            names = []
+            for i, f in enumerate(frames, 1):
+                n = f"bridge_{i:04d}.png"
+                write_png(os.path.join(out, n), f)
+                names.append(n)
+            for k in ("key_a.bmp", "key_b.bmp"):
+                try:
+                    os.remove(os.path.join(out, k))
+                except OSError:
+                    pass
+        except Exception as e:
+            self.report({"ERROR"}, f"Glidecut failed: {e}")
+            return {"CANCELLED"}
+        finally:
+            wm.progress_end()
+
+        ch = free_channel_above(scene, max(a.channel, b.channel), plan.start, plan.end)
+        first = os.path.join(out, names[0])
+        if bpy.data.filepath:
+            first = bpy.path.relpath(first)
+        strips = sed_strips(scene.sequence_editor)
+        s = strips.new_image(name=f"Glidecut {cut}", filepath=first, channel=ch, frame_start=plan.start)
+        for n in names[1:]:
+            s.elements.append(n)
+        try:
+            s.blend_type = "REPLACE"
+        except (TypeError, AttributeError):
+            pass
+        if hasattr(s, "color_tag"):
+            s.color_tag = "COLOR_05"
+        s["glidecut"] = json.dumps({"cut": cut, "frames": plan.frames, "take_a": plan.take_a,
+                                     "take_b": plan.take_b, "engine": info["engine"],
+                                     "a": a.name, "b": b.name})
+        self.report({"INFO"}, f"Glidecut: {plan.frames} frames ({info['engine']}, {info['seconds']} s) "
+                              f"on channel {ch}")
+        return {"FINISHED"}
+
+
+# --------------------------------------------------------------------------- deps installer
+
+
+class GLIDECUT_OT_install(bpy.types.Operator):
+    """Download and install an optional engine into this add-on's private folder (needs internet)"""
+
+    bl_idname = "glidecut.install_package"
+    bl_label = "Install"
+
+    package: StringProperty()
+
+    def execute(self, context):
+        target = deps_dir()
+        py = sys.executable
+        try:
+            subprocess.run([py, "-m", "ensurepip", "--upgrade"], check=False, capture_output=True)
+            r = subprocess.run([py, "-m", "pip", "install", "--upgrade", "--target", target, self.package],
+                               capture_output=True, text=True)
+        except Exception as e:
+            self.report({"ERROR"}, f"pip failed: {e}")
+            return {"CANCELLED"}
+        if r.returncode != 0:
+            print(r.stdout, r.stderr)
+            self.report({"ERROR"}, f"pip install {self.package} failed (see the system console)")
+            return {"CANCELLED"}
+        add_deps_to_path()
+        self.report({"INFO"}, f"Installed {self.package}. Restart Blender if the engine is not listed.")
+        return {"FINISHED"}
+
+
+class GlidecutPrefs(bpy.types.AddonPreferences):
+    bl_idname = ADDON_ID
+
+    model_path: StringProperty(name="RIFE model (.onnx)", subtype="FILE_PATH",
+                               description="A RIFE v4.x ONNX export, enables the AI engine")
+    default_frames: IntProperty(name="Default frames", default=6, min=1, max=48)
+    work_size: IntProperty(name="Flow resolution", default=640, min=160, max=2048,
+                           description="Longest side used for optical-flow estimation")
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.prop(self, "default_frames")
+        col.prop(self, "work_size")
+        col.separator()
+        col.label(text="AI engine (optional): onnxruntime + a RIFE v4.x .onnx model (vs-mlrt rife_v2 export)")
+        col.prop(self, "model_path")
+        model = bpy.path.abspath(self.model_path) if self.model_path else None
+        col.label(text="Available engines: " + ", ".join(available_engines(model)))
+        row = col.row()
+        row.operator("glidecut.install_package", text="Install onnxruntime").package = "onnxruntime"
+        row.operator("glidecut.install_package", text="Install OpenVINO runtime").package = "onnxruntime-openvino"
+        row.operator("glidecut.install_package", text="Install OpenCV").package = "opencv-python-headless"
+        col.label(text=f"Packages go to: {deps_dir()}")
+
+
+class SEQUENCER_PT_glide_cut(bpy.types.Panel):
+    bl_space_type = "SEQUENCE_EDITOR"
+    bl_region_type = "UI"
+    bl_category = "Glidecut"
+    bl_label = "Glidecut"
+
+    def draw(self, context):
+        col = self.layout.column()
+        pair = find_cut(context.scene) if context.scene and context.scene.sequence_editor else None
+        col.label(text=f"Cut at frame {s_end(pair[0])}" if pair else "No cut selected", icon="SEQ_SEQUENCER")
+        col.operator(SEQUENCER_OT_glide_cut.bl_idname, icon="IPO_EASE_IN_OUT")
+        col.label(text="Bridge goes on the channel above.")
+
+
+def menu_func(self, context):
+    self.layout.separator()
+    self.layout.operator(SEQUENCER_OT_glide_cut.bl_idname, icon="IPO_EASE_IN_OUT")
+
+
+CLASSES = (GlidecutPrefs, GLIDECUT_OT_install, SEQUENCER_OT_glide_cut, SEQUENCER_PT_glide_cut)
+
+
+def register():
+    add_deps_to_path()
+    for c in CLASSES:
+        bpy.utils.register_class(c)
+    bpy.types.SEQUENCER_MT_strip.append(menu_func)
+
+
+def unregister():
+    bpy.types.SEQUENCER_MT_strip.remove(menu_func)
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

@@ -1,0 +1,109 @@
+# Glidecut: hide jump cuts with in-between frames
+
+Cut a stretch out of someone talking and Glidecut fills the cut with a few generated
+frames that move from the last frame you kept to the next one, like Premiere's Morph
+Cut. One engine, three front ends:
+
+| Editor | How it hooks in | Package |
+|---|---|---|
+| **Blender** 4.2–5.x (VSE) | Real add-on: *Strip > Glidecut* and a *Glidecut* sidebar tab | `dist/glide_cut-0.1.0.zip` |
+| **Kdenlive** 26.x / **Shotcut** 26.x | Neither has a plugin API that can make frames, so a tool edits the saved project (`.kdenlive` / `.mlt`) | `dist/glidecut-kdenlive-0.1.0.zip` |
+| **FilmCraft** | No plugin host yet: specification for an `ai_morph_cut` transition | `filmcraft/SPEC.md` |
+
+Works on Windows and Linux (and macOS). No GPU needed.
+
+## Engines (picked automatically, best first)
+
+| engine | what it is | needs |
+|---|---|---|
+| `rife` | **AI** frame interpolation (RIFE v4.x, MIT licence) on CPU / OpenVINO / DirectML | `onnxruntime` and a RIFE `.onnx` model |
+| `cvflow` | optical flow (OpenCV DIS), two-way warp and blend | `opencv-python-headless` |
+| `flow` | the same warp and blend with built-in flow | nothing (numpy only) |
+| `dissolve` | plain cross dissolve | nothing |
+
+Out of the box you get `flow`. It checks where its motion tracking can be trusted (both directions agree and the matched pixels look alike) and cross-fades instead wherever it can't, such as a turning head. So on big movements it is never worse than a dissolve; only RIFE actually moves the head. That is the same family as FilmCraft's own Morph Cut,
+plus occlusion weighting. Install onnxruntime and point Glidecut at a RIFE ONNX model
+to get the AI engine.
+
+**Tested model:** `rife_v4.25.7z` from the vs-mlrt GitHub releases
+(github.com/AmusementClub/vs-mlrt, release `external-models`, 21 MB, SHA-256
+`172fe975…26b8`). Unpack it and use **`rife_v2/rife_v4.25.onnx`**: one input with 7
+channels, frame A + frame B + time. The `rife/` variant in the same archive uses an
+11-channel input that Glidecut does not support yet.
+
+Measured on an i5-10300H with no graphics card (onnxruntime 1.32, CPU):
+
+| | moving-texture test error (lower is better) | 6 frames at 640x360 | 6 frames at 1080p |
+|---|---|---|---|
+| dissolve | 0.050 | instant | instant |
+| flow | 0.023 | ~2–3 s | ~14 s |
+| **rife v4.25** | **0.008** | ~2.4 s | ~18 s |
+
+**Tips:** 4–8 frames works best. Long bridges warp faces. Cuts where the head is in
+roughly the same place on both sides come out best.
+
+## Blender
+
+1. *Edit > Preferences > Get Extensions > (menu) Install from Disk…* and pick
+   `glide_cut-0.1.0.zip`. On Blender 4.1 or older use *Add-ons > Install*.
+2. In the Video Sequencer, select the two strips either side of a jump cut (or put the
+   playhead on it), then choose *Strip > Glidecut*, or use the *Glidecut* tab in
+   the sidebar (N).
+3. The bridge appears as an image strip on the channel above, centred on the cut. The
+   original strips are not touched; delete the bridge strip to undo. Frames are saved
+   in `glidecut_frames/` next to the .blend file (or in a temp folder if the .blend
+   is unsaved).
+
+Optional AI: in the add-on's preferences click **Install onnxruntime** (or the
+OpenVINO build, which is faster on Intel CPUs) and set **RIFE model (.onnx)**. Packages
+go into the add-on's own folder, not into Blender itself.
+
+## Kdenlive / Shotcut
+
+Unzip `glidecut-kdenlive-0.1.0.zip` anywhere, **save and close the project**, then:
+
+```
+glidecut-kdenlive.cmd                       (Windows, opens a small window)
+glidecut-kdenlive.cmd "C:\video\talk.kdenlive" --list
+glidecut-kdenlive.cmd "C:\video\talk.kdenlive" --frames 6
+sh glidecut-kdenlive.sh ~/video/talk.mlt      (Linux)
+```
+
+The first run creates a private Python environment next to the script and installs
+numpy (needs Python 3.9+ and internet once). Set `GLIDECUT_EXTRAS="onnxruntime"` before
+the first run to add the AI runtime, and `GLIDECUT_MODEL=path\to\rife.onnx` to use it.
+
+What it does to the project:
+
+* finds **jump cuts**: two clips from the same file touching on a video track, with
+  source time skipped between them (`--all-cuts` also takes cuts between different
+  files; `--cuts 1,3` or `--at 00:01:02.500` picks specific ones);
+* trims 3 frames off each side and inserts a 6-frame bridge clip (ProRes `.mov` in
+  `glidecut_bridges/` next to the project);
+* the bridge clip carries **the original audio of the frames it replaces**, so the
+  soundtrack is sample-for-sample unchanged (this matters in Shotcut, where audio
+  lives in the video clip);
+* writes `talk.glidecut.kdenlive` next to the original (`--in-place` overwrites the
+  original after making a `.bak`).
+
+ffmpeg and ffprobe are taken from the Kdenlive or Shotcut program folder, from PATH,
+or from `--ffmpeg <folder>`.
+
+## Helper protocol (for FilmCraft or any other host)
+
+`python -m glidecut serve` speaks JSON lines on stdin/stdout (`hello`, `bridge`,
+`quit`). See `engine/glidecut/__main__.py` and `filmcraft/SPEC.md`.
+
+## Tests
+
+```
+python build.py
+<blender-python> tests/test_engine.py
+blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.mov
+<python+numpy> mlt/glidecut_mlt.py tests/shotcut_case/jump.mlt
+<python+numpy> tests/verify_mlt.py <shotcut-or-kdenlive-bin> tests/shotcut_case/jump.mlt tests/shotcut_case/jump.glidecut.mlt 50 6
+```
+
+`verify_mlt.py` renders the project before and after with melt (the engine inside
+Kdenlive and Shotcut) and checks: same length, identical audio, unchanged frames outside
+the bridge, and bridge frames moving from A to B.

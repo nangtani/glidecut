@@ -1,0 +1,23 @@
+# build output and copies of engine/ made by build.py
+dist/
+blender/glide_cut/glidecut/
+mlt/glidecut/
+
+# local installs, models and caches
+.deps/
+.venv/
+models/
+*.onnx
+__pycache__/
+*.pyc
+
+# test media, projects and anything the tools write next to them
+tests/*/
+glidecut_bridges/
+glidecut_frames/
+*.bak
+*.lock
+
+# comparison material
+comparison/
+compare_engines.png
