@@ -1,0 +1,95 @@
+# Glidecut: notes for Claude
+
+Hides jump cuts in talking-head video by replacing a few frames either side of the cut
+with generated in-between frames. One engine, three front ends. Repo:
+github.com/nangtani/glidecut (branch `main`). README.md is the user guide; this
+file is the working context.
+
+## Owner and setup
+
+- The maintainer is not a developer: explain plainly, and say what was tested and what wasn't.
+- Main test machine: Windows 11, 4-core laptop CPU, Intel integrated graphics, **no GPU**.
+  Everything must run on CPU. It must also stay Linux-ready (paths, `.sh` launcher, LF endings).
+- Machine-specific tool paths (Blender, Kdenlive, Shotcut, FilmCraft) live in
+  `CLAUDE.local.md`, which is git-ignored.
+
+## Layout
+
+- `engine/glidecut/`: the engine and the **only source of truth**. It is pure numpy;
+  onnxruntime and OpenCV are optional.
+  - `core.py`: `plan_cut` (the bridge is centred on the cut: `ceil(N/2)` frames off the
+    end of A, `floor(N/2)` off the start of B; key frames are the last kept frame of A and
+    the first kept frame of B; `t = i/(N+1)`) and `bridge_frames`.
+  - `flow.py`: numpy pyramidal Lucas-Kanade (or OpenCV DIS), Super-SloMo-style
+    intermediate flows, plus `flow_trust`. Wherever the two flow directions disagree or the
+    matched brightness differs, it blends to a dissolve. If under 15% of the frame is
+    trusted, the whole bridge becomes a dissolve.
+  - `rife.py`: RIFE v4.x ONNX through onnxruntime. Supported input layouts: 3 separate
+    inputs, 7-channel, or 6-channel (fixed t=0.5, bisected). The 11-channel layout is
+    **not** supported.
+  - `__main__.py`: CLI (`engines`, `bridge`) and the JSON-lines helper protocol (`serve`)
+    that FilmCraft would call.
+- `blender/glide_cut/`: Blender extension (VSE). Its operator is `sequencer.glide_cut`.
+- `mlt/glidecut_mlt.py`: edits Kdenlive and Shotcut project files. It writes ProRes
+  bridge clips that carry the original audio, and saves `<name>.glidecut.<ext>`.
+  `.cmd`/`.sh` launchers create a venv on first run.
+- `filmcraft/SPEC.md`: proposed `ai_morph_cut` transition for FilmCraft. FilmCraft has no
+  plugin host; see storytold/filmcraft#5515 and #5892.
+- `build.py`: copies `engine/glidecut` into `blender/glide_cut/` and `mlt/`, then zips
+  both into `dist/`. Those copies and `dist/` are git-ignored, so **never edit the copies**.
+
+## Build and test
+
+```
+python build.py
+"<blender python>" -I tests/test_engine.py
+blender --factory-startup --command extension validate dist/glide_cut-0.1.0.zip
+blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.mov [engine]
+"<blender python>" -I tests/test_rife.py <deps dir> <model.onnx>
+"<blender python>" -I tests/verify_mlt.py <melt bin dir> <before.mlt|kdenlive> <after> <cut frame> <N>
+```
+
+- The manifest's `[permissions]` text must be 64 characters or fewer, or validate fails.
+- `verify_mlt.py` renders both projects with melt and checks four things: same frame count,
+  identical audio, the bridge moves steadily from A to B, and every other frame is
+  untouched. melt can occasionally hang, so it has a 300 s timeout.
+- Test media is not in git. Recreate it with:
+  ```
+  ffmpeg -f lavfi -i testsrc2=s=640x360:r=25:d=6 -c:v mjpeg -q:v 3 tests/media/test.mov
+  ffmpeg -f lavfi -i testsrc2=s=640x360:r=25:d=6 -f lavfi -i sine=f=440:r=48000:d=6 -c:v mjpeg -q:v 3 -c:a pcm_s16le tests/media/test_av.mov
+  ```
+  Jump-cut test projects (`tests/shotcut_case`, `tests/kdenlive_case`) are git-ignored too.
+  Make them by putting one source in two playlist entries with a gap in source time. A
+  Kdenlive project should be re-saved by Kdenlive itself so the format is genuine.
+- Git-ignored local extras: `.deps/` (onnxruntime 1.32, installed with
+  `pip --target`), `models/rife_v4.25.onnx`.
+
+## AI model
+
+RIFE v4.25 from the vs-mlrt GitHub releases (AmusementClub/vs-mlrt, release
+`external-models`, `rife_v4.25.7z`, SHA-256 `172fe975…26b8`). Use
+`rife_v2/rife_v4.25.onnx` (7-channel input). Hugging Face refused connections from the
+test machine. Ask the maintainer before any download.
+
+## Results so far (Dec 2026)
+
+- Synthetic mid-frame error: dissolve 0.050, flow 0.023, RIFE 0.008.
+- Time for 6 frames at 1080p on this CPU: flow ~14–19 s, RIFE ~18–23 s. At 640x360 both
+  take ~2.4 s.
+- Two real clips, compared against FilmCraft's built-in Morph Cut (6 frames, centred):
+  - Clip 1: dark scene with a head turn.
+  - Clip 2: a locked-off camera on a person talking, with three cuts.
+  - **RIFE** was clean on every cut.
+  - **FilmCraft Morph Cut** ghosts and breaks up blockily when eyes open or close, or the
+    head turns.
+  - **flow** is safe but becomes a cross-fade on big head movement.
+- Not verified yet: whether Shotcut's GUI opens a processed `.mlt` (its window never
+  appeared under automation), and any run on Linux.
+
+## Working rules
+
+- Edit `engine/`, then run `build.py`. Never hand-edit the vendored copies.
+- Only touch your own files and the copies in `tests/`. The maintainer's source videos and FilmCraft
+  projects are read-only inputs.
+- Ask before downloads, and before posting anything to GitHub issues (that is public). For
+  issues, draft the text for the maintainer instead.
