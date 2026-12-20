@@ -133,3 +133,10 @@ blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.
 `verify_mlt.py` renders the project before and after with melt (the engine inside
 Kdenlive and Shotcut) and checks: same length, identical audio, unchanged frames outside
 the bridge, and bridge frames moving from A to B.
+
+## Licence
+
+MIT: see [LICENSE](LICENSE). The packaged Blender add-on declares GPL-3.0-or-later in its
+manifest, as Blender's extension platform requires for add-ons; the MIT licence allows that.
+The RIFE model and onnxruntime are not part of this repository and keep their own licences
+(both MIT).
