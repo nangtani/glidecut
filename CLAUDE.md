@@ -2,7 +2,7 @@
 
 Hides jump cuts in talking-head video by replacing a few frames either side of the cut
 with generated in-between frames. One engine, three front ends. Repo:
-github.com/nangtani/glidecut (branch `main`). README.md is the user guide; this
+github.com/nangtani/glidecut (public, MIT, branch `main`). README.md is the user guide; this
 file is the working context.
 
 ## Owner and setup
