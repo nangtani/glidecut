@@ -91,6 +91,15 @@ def main():
     if os.path.isdir(tool):
         vendor(tool)
         zipdir(tool, os.path.join(dist, f"glidecut-kdenlive-{VER}.zip"), "glidecut-kdenlive")
+        if "--ai" in sys.argv:  # same tool with the RIFE model inside (Shotcut window finds it)
+            stage = os.path.join(dist, "_mlt_stage")
+            shutil.rmtree(stage, ignore_errors=True)
+            shutil.copytree(tool, stage, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".venv"))
+            models = sorted(f for f in os.listdir(os.path.join(ROOT, "models")) if f.endswith(".onnx"))
+            os.makedirs(os.path.join(stage, "models"))
+            shutil.copy2(os.path.join(ROOT, "models", models[0]), os.path.join(stage, "models", models[0]))
+            zipdir(stage, os.path.join(dist, f"glidecut-kdenlive-shotcut-ai-{VER}.zip"), "glidecut")
+            shutil.rmtree(stage)
     print("built:", *sorted(os.listdir(dist)), sep="\n  ")
 
 

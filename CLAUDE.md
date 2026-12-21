@@ -33,6 +33,16 @@ file is the working context.
 - `mlt/glidecut_mlt.py`: edits Kdenlive and Shotcut project files. It writes ProRes
   bridge clips that carry the original audio, and saves `<name>.glidecut.<ext>`.
   `.cmd`/`.sh` launchers create a venv on first run.
+- `mlt/glidecut_shotcut.py`: the Glidecut window for Shotcut (tkinter). Nothing can edit a
+  project Shotcut has open, so it never touches the project: it follows Shotcut's open
+  project (first entry of `projects=` in `recent.ini` under Shotcut's data folder), polls
+  the file, and on each save writes a silent ProRes bridge per cut to `glidecut_bridges/`.
+  The bridge starts **on** the cut (`CutPlan(take_a=0, take_b=N)`) so it snaps there when
+  dragged onto V2. File names carry a hash of the cut, N and engine, so unchanged cuts are
+  not remade. ffmpeg comes from the running shotcut.exe's folder (saved in
+  `%APPDATA%\Glidecut\shotcut.json`). `glidecut-shotcut.cmd/.sh` install numpy and
+  onnxruntime into the shared `.venv` and add a Start menu / applications-menu entry.
+  They need a Python with tkinter, which Blender's Python lacks.
 - `filmcraft/SPEC.md`: proposed `ai_morph_cut` transition for FilmCraft. FilmCraft has no
   plugin host; see storytold/filmcraft#5515 and #5892.
 - `build.py`: copies `engine/glidecut` into `blender/glide_cut/` and `mlt/`, then zips
@@ -47,7 +57,13 @@ blender --factory-startup --command extension validate dist/glide_cut-0.2.0.zip
 blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.mov [engine]
 "<blender python>" -I tests/test_rife.py <deps dir> <model.onnx>
 "<blender python>" -I tests/verify_mlt.py <melt bin dir> <before.mlt|kdenlive> <after> <cut frame> <N>
+"<blender python>" -I tests/verify_shotcut_bridge.py <shotcut bin dir> <project.mlt> <bridge.mov> <cut frame>
 ```
+
+- `verify_shotcut_bridge.py` adds the bridge on a V2 track at the cut and renders with melt.
+  Shotcut writes V1's blend transition with `disable=1` while V1 is the only video track;
+  melt then ignores V2, so the test removes `disable` (as Shotcut does when V2 exists; not
+  yet confirmed by dropping a bridge in the real GUI).
 
 - The manifest's `[permissions]` text must be 64 characters or fewer, or validate fails.
 - `verify_mlt.py` renders both projects with melt and checks four things: same frame count,

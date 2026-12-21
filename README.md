@@ -7,6 +7,7 @@ Cut. One engine, three front ends:
 | Editor | How it hooks in | Package |
 |---|---|---|
 | **Blender** 4.2–5.x (VSE) | Real add-on: *Strip > Glidecut* and a *Glidecut* sidebar tab | `dist/glide_cut-0.2.0.zip` |
+| **Shotcut** 26.x | A small window next to Shotcut makes a bridge clip for each jump cut every time you save; drag it onto V2 at the cut | `dist/glidecut-kdenlive-shotcut-ai-0.2.0.zip` (or the plain zip below) |
 | **Kdenlive** 26.x / **Shotcut** 26.x | Neither has a plugin API that can make frames, so a tool edits the saved project (`.kdenlive` / `.mlt`) | `dist/glidecut-kdenlive-0.2.0.zip` |
 | **FilmCraft** | No plugin host yet: specification for an `ai_morph_cut` transition | `filmcraft/SPEC.md` |
 
@@ -84,7 +85,46 @@ is missing.
 3. The preferences line turns to *AI on (RIFE)*. Restart Blender if it still says
    onnxruntime is missing.
 
-## Kdenlive / Shotcut
+## Shotcut: the Glidecut window
+
+Shotcut can't take add-ons that make frames, and nothing outside Shotcut can change a
+project while it is open. So Glidecut works alongside it: a small window that makes
+**bridge clips**, which you drop onto the timeline yourself. Shotcut stays open the whole
+time.
+
+**Install once.** You need Python 3.10+ from python.org (or `winget install
+Python.Python.3.13`). Unzip `glidecut-kdenlive-shotcut-ai-0.2.0.zip` somewhere permanent,
+for example `Documents\Glidecut`, and double-click `glidecut-shotcut.cmd`. The first run
+sets up its own Python environment with the AI (needs internet once) and adds
+**Glidecut for Shotcut** to the Start menu. On Linux run `sh glidecut-shotcut.sh`
+instead; it adds an applications-menu entry and needs `python3-venv` and `python3-tk`.
+
+**Each time:**
+
+1. Start **Glidecut for Shotcut**. It follows the project Shotcut has open; you can also
+   pick one with *Choose...*. It uses Shotcut's own ffmpeg, found the first time Shotcut
+   is running and remembered after that (or set it with *Shotcut folder...*).
+2. Edit in Shotcut. Whenever you save (**Ctrl+S**), Glidecut finds the jump cuts and
+   makes a bridge for each one in the background, in `glidecut_bridges` next to the
+   project. Each takes about 20–30 s at 1080p on a laptop CPU.
+3. If there's no V2 track yet, add one (*Timeline > Add Video Track*, Ctrl+I). Drag the
+   bridge from that folder (*Show in folder* opens it, or use Shotcut's Files panel) onto
+   **V2**, near the cut. Its start snaps to the cut.
+
+The bridge starts exactly on the cut and plays over the first frames of the next clip:
+it morphs from the last frame before the cut to the first frame after the bridge. It
+has no sound, so the soundtrack from V1 is unchanged. Your V1 clips are never touched;
+delete the bridge clip to undo. To try another length, change **Frames** and save again
+(the old clip stays in the folder).
+
+*Also cuts between different files* (on by default) treats any two clips touching on a
+track as a cut, which suits clips rendered in pieces. Untick it to only bridge two
+pieces of the same file.
+
+No window: `glidecut_shotcut.py --once project.mlt` makes the bridges once;
+`--watch` keeps going.
+
+## Kdenlive / Shotcut: project-file tool
 
 Unzip `glidecut-kdenlive-0.2.0.zip` anywhere, **save and close the project**, then:
 
@@ -128,7 +168,13 @@ python build.py
 blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.mov
 <python+numpy> mlt/glidecut_mlt.py tests/shotcut_case/jump.mlt
 <python+numpy> tests/verify_mlt.py <shotcut-or-kdenlive-bin> tests/shotcut_case/jump.mlt tests/shotcut_case/jump.glidecut.mlt 50 6
+<python+numpy> mlt/glidecut_shotcut.py --once tests/shotcut_case/jump.mlt
+<python+numpy> tests/verify_shotcut_bridge.py <shotcut-bin> tests/shotcut_case/jump.mlt tests/shotcut_case/glidecut_bridges/<bridge>.mov 50
 ```
+
+`verify_shotcut_bridge.py` puts the bridge on a new V2 track at the cut (what dragging it
+there does), renders with melt and checks that only the bridge frames change, that
+they show the bridge clip, and that they move from before the cut to after it.
 
 `verify_mlt.py` renders the project before and after with melt (the engine inside
 Kdenlive and Shotcut) and checks: same length, identical audio, unchanged frames outside
