@@ -145,6 +145,9 @@ def render_strip_frame(scene, strip, frame, path):
     saved = {
         "frame": scene.frame_current,
         "filepath": r.filepath,
+        # Blender 5.0+: with output set to video, file_format only offers FFMPEG until
+        # media_type goes back to IMAGE.  Older Blender has no media_type.
+        "media": getattr(r.image_settings, "media_type", None),
         "fmt": r.image_settings.file_format,
         "mode": r.image_settings.color_mode,
         "pct": r.resolution_percentage,
@@ -169,6 +172,8 @@ def render_strip_frame(scene, strip, frame, path):
     try:
         for s in all_strips:
             s.mute = s.name not in keep
+        if saved["media"] is not None:
+            r.image_settings.media_type = "IMAGE"
         r.image_settings.file_format = "BMP"
         r.image_settings.color_mode = "RGB"
         r.resolution_percentage = 100
@@ -187,6 +192,8 @@ def render_strip_frame(scene, strip, frame, path):
         for s in all_strips:
             s.mute = mutes[s.name]
         r.filepath = saved["filepath"]
+        if saved["media"] is not None:
+            r.image_settings.media_type = saved["media"]
         r.image_settings.file_format = saved["fmt"]
         r.image_settings.color_mode = saved["mode"]
         r.resolution_percentage = saved["pct"]

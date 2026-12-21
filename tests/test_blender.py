@@ -28,7 +28,15 @@ scene.render.resolution_x, scene.render.resolution_y = 640, 360
 scene.render.fps = 25
 scene.view_settings.view_transform = "AgX" if "AgX" in [i.identifier for i in scene.view_settings.bl_rna.properties["view_transform"].enum_items] else "Filmic"
 before_vt = scene.view_settings.view_transform
-sed = scene.sequence_editor_create()
+im = scene.render.image_settings
+if hasattr(im, "media_type"):  # Blender 5.0+: output set to video, as in a real edit
+    im.media_type = "VIDEO"
+    scene.render.ffmpeg.format = "MPEG4"
+    scene.render.ffmpeg.codec = "H264"
+before_out = (getattr(im, "media_type", None), im.file_format, scene.render.ffmpeg.format,
+              scene.render.ffmpeg.codec)
+print("output before:", before_out)
+sed =scene.sequence_editor_create()
 strips = glide_cut.sed_strips(sed)
 
 a = strips.new_movie(name="A", filepath=movie, channel=1, frame_start=1)
@@ -55,6 +63,9 @@ c0 = br.content_start if hasattr(br, "content_start") else br.frame_start  # 5.3
 c1 = br.content_end if hasattr(br, "content_end") else br.frame_start + len(br.elements)
 assert c0 < glide_cut.s_start(br) and c1 > glide_cut.s_end(br), ("no spare frames to drag into", c0, c1)
 assert scene.view_settings.view_transform == before_vt, "view transform not restored"
+after_out = (getattr(im, "media_type", None), im.file_format, scene.render.ffmpeg.format,
+             scene.render.ffmpeg.codec)
+assert after_out == before_out, ("output settings not restored", before_out, after_out)
 assert not a.mute and not b.mute, "mutes not restored"
 
 # Compare the first bridge frame against the key frame A and B: it must lie between them.
