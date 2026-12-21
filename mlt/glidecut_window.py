@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Glidecut companion window for Shotcut.
+"""Glidecut companion window for Shotcut and Kdenlive.
 
-Keep this window open next to Shotcut.  It follows the project Shotcut has open
-(or one you pick), and every time you save (Ctrl+S, no need to close anything)
-it finds the jump cuts and makes a bridge clip for each one in the background.
+Keep this window open next to your editor.  It follows the project Shotcut or
+Kdenlive has open (or one you pick), and every time you save (Ctrl+S, no need to
+close anything) it finds the jump cuts and makes a bridge clip for each one in
+the background.
 
 Each bridge starts exactly on its cut and covers the first frames of the
 incoming clip.  Drag it onto the track ABOVE the cut (V2) and let it snap to the
 cut: your clips on V1 stay untouched, the bridge just plays over them.  Delete
 the bridge clip to undo.  The bridge is silent, so the soundtrack is unchanged.
 
-  python glidecut_shotcut.py                  # the window
-  python glidecut_shotcut.py --once [project] # make the bridges once, no window
-  python glidecut_shotcut.py --watch [project]# keep watching, no window
+  python glidecut_window.py                  # the window
+  python glidecut_window.py --once [project] # make the bridges once, no window
+  python glidecut_window.py --watch [project]# keep watching, no window
 
 Bridges are written to "glidecut_bridges" next to the project.
 """
@@ -37,7 +38,8 @@ import glidecut_mlt as gm  # noqa: E402
 from glidecut import bridge_frames  # noqa: E402
 from glidecut.core import CutPlan, resolve_engine  # noqa: E402
 
-APP = "Glidecut for Shotcut"
+APP = "Glidecut for Shotcut and Kdenlive"
+EDITORS = ("shotcut", "kdenlive")
 
 # --------------------------------------------------------------------------- settings
 
@@ -48,18 +50,21 @@ def _config_dir():
     return os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "glidecut")
 
 
-SETTINGS_FILE = os.path.join(_config_dir(), "shotcut.json")
+SETTINGS_FILE = os.path.join(_config_dir(), "window.json")
+OLD_SETTINGS_FILE = os.path.join(_config_dir(), "shotcut.json")  # before Kdenlive support
 DEFAULTS = {"frames": 6, "engine": "auto", "all_cuts": True, "follow": True, "project": "",
             "ffmpeg": "", "model": "", "on_top": True}
 
 
 def load_settings():
     s = dict(DEFAULTS)
-    try:
-        with open(SETTINGS_FILE, encoding="utf-8") as f:
-            s.update(json.load(f))
-    except (OSError, ValueError):
-        pass
+    for f in (SETTINGS_FILE, OLD_SETTINGS_FILE):
+        try:
+            with open(f, encoding="utf-8") as fh:
+                s.update(json.load(fh))
+            break
+        except (OSError, ValueError):
+            continue
     return s
 
 
@@ -72,7 +77,60 @@ def save_settings(s):
         pass
 
 
-# --------------------------------------------------------------------------- finding Shotcut
+# --------------------------------------------------------------------------- finding the editor
+
+
+_running_cache = [0.0, []]
+
+
+def running_editors():
+    """Shotcut / Kdenlive processes: [{"name", "path", "title", "cmd"}].  Cached for 5 s."""
+    now = time.monotonic()
+    if now - _running_cache[0] < 5:
+        return _running_cache[1]
+    found = []
+    try:
+        if os.name == "nt":
+            ps = ("$o=@(); foreach($n in 'shotcut','kdenlive'){ foreach($p in "
+                  "(Get-Process $n -ErrorAction SilentlyContinue)){ $c=(Get-CimInstance Win32_Process "
+                  "-Filter \"ProcessId=$($p.Id)\").CommandLine; $o+=[pscustomobject]@{name=$n;"
+                  "path=$p.Path;title=$p.MainWindowTitle;cmd=$c} } }; ConvertTo-Json -InputObject $o -Compress")
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True,
+                                 text=True, timeout=20,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+            data = json.loads(out) if out else []
+            found = [d for d in (data if isinstance(data, list) else [data]) if d.get("path")]
+        else:
+            for pid in os.listdir("/proc"):
+                if not pid.isdigit():
+                    continue
+                try:
+                    exe = os.readlink(f"/proc/{pid}/exe")
+                    with open(f"/proc/{pid}/cmdline", "rb") as f:
+                        args = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+                except OSError:
+                    continue
+                name = os.path.basename(exe).lower()
+                if name in EDITORS:
+                    found.append({"name": name, "path": exe, "title": "", "cmd": args})
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    _running_cache[:] = [now, found]
+    return found
+
+
+def _cmd_projects(cmd, ext):
+    """Project files named on an editor's command line (string on Windows, list on Linux)."""
+    if isinstance(cmd, str):
+        import shlex
+        try:
+            args = shlex.split(cmd, posix=False)
+        except ValueError:
+            args = cmd.split()
+        args = [a.strip('"') for a in args]
+    else:
+        args = list(cmd or [])
+    return [os.path.normpath(a) for a in args if a.lower().endswith(ext) and os.path.isfile(a)]
 
 
 def _shotcut_data_dirs():
@@ -101,41 +159,92 @@ def shotcut_current_project():
     return None
 
 
-def shotcut_program_dir():
-    """Folder of a running Shotcut (it ships ffmpeg and ffprobe next to itself)."""
-    try:
-        if os.name == "nt":
-            out = subprocess.run(
-                ["powershell", "-NoProfile", "-Command",
-                 "(Get-Process shotcut -ErrorAction SilentlyContinue | Select-Object -First 1).Path"],
-                capture_output=True, text=True, timeout=15,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
-            return os.path.dirname(out) if out else None
-        for pid in os.listdir("/proc"):
-            if pid.isdigit():
-                try:
-                    exe = os.readlink(f"/proc/{pid}/exe")
-                except OSError:
-                    continue
-                if os.path.basename(exe).lower() == "shotcut":
-                    return os.path.dirname(exe)
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return None
+def _kdenlive_rc_files():
+    if os.name == "nt":
+        yield os.path.join(os.environ.get("LOCALAPPDATA", ""), "kdenliverc")
+    else:
+        yield os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "kdenliverc")
+        yield os.path.expanduser("~/.var/app/org.kde.kdenlive/config/kdenliverc")  # Flatpak
+        yield os.path.expanduser("~/snap/kdenlive/current/.config/kdenliverc")
+
+
+def kdenlive_recent_projects():
+    """Kdenlive's recent projects, oldest first (it adds each one it opens at the end)."""
+    import re
+    entries = []
+    for rc in _kdenlive_rc_files():
+        try:
+            with open(rc, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+        section = None
+        for line in lines:
+            line = line.strip()
+            if line.startswith("[") and line.endswith("]"):
+                section = line[1:-1]
+                continue
+            m = re.match(r"File(\d+)(\[\$e\])?=(.*)", line)
+            if section == "Recent Files" and m:
+                p = m.group(3).strip()
+                if m.group(2):  # "[$e]": KDE expands $HOME and other variables
+                    p = os.path.expandvars(p.replace("$HOME", os.path.expanduser("~")))
+                if p.startswith("file://"):
+                    p = p[7:]
+                if p and os.path.isfile(p):
+                    entries.append((int(m.group(1)), os.path.normpath(p)))
+        if entries:
+            break
+    return [p for _, p in sorted(entries)]
+
+
+def kdenlive_current_project(procs=None):
+    """The project Kdenlive has open: its window title names it; else the newest recent one."""
+    procs = [p for p in (running_editors() if procs is None else procs) if p["name"] == "kdenlive"]
+    cands = kdenlive_recent_projects()
+    for p in procs:
+        cands += _cmd_projects(p.get("cmd"), ".kdenlive")  # opened from Explorer / command line
+    if not cands:
+        return None
+    for p in procs:
+        # title looks like "talk / 1920x1080 25fps - Kdenlive" (with a * when unsaved)
+        stem = (p.get("title") or "").split(" / ")[0].replace("*", "").strip()
+        if stem and " - Kdenlive" in (p.get("title") or ""):
+            named = [c for c in cands if os.path.splitext(os.path.basename(c))[0] == stem]
+            if named:
+                return named[-1]
+    return cands[-1]
+
+
+def current_project():
+    """The project to follow: the one open in a running Shotcut or Kdenlive (the more recently
+    saved one if both run); with neither running, the more recently saved of their last projects."""
+    procs = running_editors()
+    running = {p["name"] for p in procs}
+    found = {"shotcut": shotcut_current_project(), "kdenlive": kdenlive_current_project(procs)}
+    pick = [p for ed, p in found.items() if p and (ed in running or not running)]
+    if not pick:
+        return None
+    return max(pick, key=lambda p: os.path.getmtime(p) if os.path.isfile(p) else 0)
+
+
+def editor_program_dirs():
+    """Folders of running Shotcut / Kdenlive (each ships ffmpeg and ffprobe next to itself)."""
+    return [(p["name"], os.path.dirname(p["path"])) for p in running_editors()]
 
 
 def find_ffmpeg(settings, log=print):
-    """ffmpeg path: saved setting, then a running Shotcut, then the usual places."""
+    """ffmpeg path: saved setting, then a running Shotcut or Kdenlive, then the usual places."""
     exe = "ffmpeg" + (".exe" if os.name == "nt" else "")
     saved = settings.get("ffmpeg")
     if saved and os.path.isfile(saved):
         return saved
-    d = shotcut_program_dir()
-    if d and os.path.isfile(os.path.join(d, exe)):
-        settings["ffmpeg"] = os.path.join(d, exe)
-        save_settings(settings)
-        log(f"Using Shotcut's ffmpeg: {d}")
-        return settings["ffmpeg"]
+    for name, d in editor_program_dirs():
+        if os.path.isfile(os.path.join(d, exe)):
+            settings["ffmpeg"] = os.path.join(d, exe)
+            save_settings(settings)
+            log(f"Using {name.capitalize()}'s ffmpeg: {d}")
+            return settings["ffmpeg"]
     try:
         return gm.find_tool("ffmpeg")
     except SystemExit:
@@ -206,6 +315,9 @@ def list_bridges(pr: gm.Project, frames, engine, all_cuts):
     stem = os.path.splitext(os.path.basename(pr.path))[0]
     res = []
     for c in pr.find_cuts(all_cuts=all_cuts):
+        src_a = pr.resource(pr.producers[c.a.get("producer")])
+        if any("glidecut_bridges" in r.replace("\\", "/").split("/") for r in (src_a, c.resource)):
+            continue  # a bridge that was dropped onto a track is not a cut
         try:
             plan = plan_after(c, frames)
         except ValueError as e:
@@ -242,7 +354,7 @@ def make_bridge(pr: gm.Project, b: Bridge, media: gm.Media, engine, model, log=p
     return info
 
 
-NO_FFMPEG = "needs Shotcut running (for its ffmpeg), or pick Shotcut's folder"
+NO_FFMPEG = "needs Shotcut or Kdenlive running (for its ffmpeg), or pick its program folder"
 
 
 def make_all(project, settings, log=print, on_update=None):
@@ -298,7 +410,7 @@ class Watcher:
 
     def current(self):
         if self.s.get("follow"):
-            return shotcut_current_project()
+            return current_project()
         p = self.s.get("project")
         return p if p and os.path.isfile(p) else None
 
@@ -321,7 +433,7 @@ class Watcher:
         try:
             bridges = make_all(p, self.s, self.log, self.on_update)
             if any(b.note == NO_FFMPEG for b in bridges):
-                self.stamp = None  # try again on the next tick: Shotcut may start any moment
+                self.stamp = None  # try again on the next tick: the editor may start any moment
                 time.sleep(4)
         except Exception as e:  # noqa: BLE001
             self.log(f"Could not read {os.path.basename(p)}: {e}")
@@ -353,7 +465,7 @@ def gui():
     w.minsize(520, 300)
     w.attributes("-topmost", bool(s.get("on_top")))
 
-    project_var = tk.StringVar(value="(looking for Shotcut's project...)")
+    project_var = tk.StringVar(value="(looking for the Shotcut or Kdenlive project...)")
     frames_var = tk.IntVar(value=int(s["frames"]))
     all_var = tk.BooleanVar(value=bool(s["all_cuts"]))
     follow_var = tk.BooleanVar(value=bool(s["follow"]))
@@ -366,7 +478,7 @@ def gui():
     ttk.Label(top, textvariable=project_var, width=60).grid(row=0, column=1, columnspan=3, sticky="w")
 
     def pick():
-        p = filedialog.askopenfilename(filetypes=[("Shotcut project", "*.mlt")])
+        p = filedialog.askopenfilename(filetypes=[("Shotcut or Kdenlive project", "*.mlt *.kdenlive")])
         if p:
             s["project"], s["follow"] = os.path.normpath(p), False
             follow_var.set(False)
@@ -374,7 +486,7 @@ def gui():
             watcher.force = True
 
     ttk.Button(top, text="Choose...", command=pick).grid(row=0, column=4, padx=4)
-    ttk.Checkbutton(top, text="Follow the project open in Shotcut", variable=follow_var,
+    ttk.Checkbutton(top, text="Follow the project open in Shotcut or Kdenlive", variable=follow_var,
                     command=lambda: (s.update(follow=follow_var.get()), save_settings(s))
                     ).grid(row=1, column=1, columnspan=3, sticky="w")
 
@@ -452,7 +564,7 @@ def gui():
     ttk.Button(btns, text="Check now", command=lambda: setattr(watcher, "force", True)).pack(side="left", padx=6)
 
     def pick_shotcut():
-        d = filedialog.askdirectory(title="Shotcut's program folder (where shotcut.exe is)")
+        d = filedialog.askdirectory(title="Shotcut's or Kdenlive's program folder (where shotcut.exe or kdenlive.exe is)")
         exe = os.path.join(d, "ffmpeg" + (".exe" if os.name == "nt" else "")) if d else ""
         if exe and os.path.isfile(exe):
             s["ffmpeg"] = os.path.normpath(exe)
@@ -460,9 +572,9 @@ def gui():
             log(f"Using ffmpeg from {d}")
             watcher.force = True
         elif d:
-            log(f"No ffmpeg in {d}: pick the folder that has shotcut.exe in it.")
+            log(f"No ffmpeg in {d}: pick the folder that has shotcut.exe or kdenlive.exe in it.")
 
-    ttk.Button(btns, text="Shotcut folder...", command=pick_shotcut).pack(side="left")
+    ttk.Button(btns, text="Program folder...", command=pick_shotcut).pack(side="left")
     ttk.Label(btns, textvariable=status_var).pack(side="right")
 
     logbox = tk.Text(w, height=5, wrap="word", state="disabled")
@@ -477,9 +589,9 @@ def gui():
         w.after(0, do)
 
     def on_project(p):
-        w.after(0, lambda: project_var.set(p or "(no project: open or save one in Shotcut)"))
+        w.after(0, lambda: project_var.set(p or "(no project: open or save one in Shotcut or Kdenlive)"))
         if p:
-            log(f"Watching {p}. Save in Shotcut (Ctrl+S) to update the bridges.")
+            log(f"Watching {p}. Save in the editor (Ctrl+S) to update the bridges.")
 
     watcher = Watcher(s, log, show, on_project)
 
@@ -502,7 +614,7 @@ def gui():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=APP)
-    ap.add_argument("project", nargs="?", help="Shotcut .mlt (default: the one Shotcut has open)")
+    ap.add_argument("project", nargs="?", help="Shotcut .mlt or Kdenlive .kdenlive (default: the one open in the editor)")
     ap.add_argument("--once", action="store_true", help="make the bridges once, no window")
     ap.add_argument("--watch", action="store_true", help="keep making bridges on every save, no window")
     ap.add_argument("--frames", type=int)
@@ -525,9 +637,9 @@ def main(argv=None):
         s["project"], s["follow"] = os.path.abspath(a.project), False
     print(ai_status(find_model(s)))
     if a.once:
-        p = s["project"] if not s["follow"] else shotcut_current_project()
+        p = s["project"] if not s["follow"] else current_project()
         if not p:
-            raise SystemExit("no project: pass one, or open/save one in Shotcut")
+            raise SystemExit("no project: pass one, or open/save one in Shotcut or Kdenlive")
         bridges = make_all(p, s)
         if not bridges:
             print("No jump cuts found.")

@@ -91,7 +91,7 @@ def main():
     if os.path.isdir(tool):
         vendor(tool)
         zipdir(tool, os.path.join(dist, f"glidecut-kdenlive-{VER}.zip"), "glidecut-kdenlive")
-        if "--ai" in sys.argv:  # same tool with the RIFE model inside (Shotcut window finds it)
+        if "--ai" in sys.argv:  # same tool with the RIFE model inside (the Glidecut window finds it)
             stage = os.path.join(dist, "_mlt_stage")
             shutil.rmtree(stage, ignore_errors=True)
             shutil.copytree(tool, stage, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".venv"))

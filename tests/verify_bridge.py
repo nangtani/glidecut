@@ -1,6 +1,8 @@
-"""Check a Glidecut-for-Shotcut bridge as if it had been dropped on V2 at the cut.
+"""Check a Glidecut window bridge as if it had been dropped on V2 at the cut.
 
-  python tests/verify_shotcut_bridge.py <shotcut bin dir> <project.mlt> <bridge.mov> <cut frame>
+  python tests/verify_bridge.py <editor bin dir> <project.mlt|.kdenlive> <bridge.mov> <cut frame>
+
+<editor bin dir> is Shotcut's or Kdenlive's program folder (it needs melt and ffmpeg).
 
 Writes a copy of the project with the bridge on a new track above V1, starting at
 the cut (what dragging it onto V2 and snapping does), renders both projects with
@@ -50,7 +52,7 @@ def with_bridge(project, bridge, cut, n):
     tree = ET.parse(project)
     root = tree.getroot()
     prod = ET.Element("producer", id="glidecut_test", **{"in": "0", "out": str(n - 1)})
-    for k, v in (("resource", bridge.replace("\\", "/")), ("mlt_service", "avformat-novalidate"),
+    for k, v in (("resource", os.path.abspath(bridge).replace("\\", "/")), ("mlt_service", "avformat-novalidate"),
                  ("length", str(n))):
         ET.SubElement(prod, "property", name=k).text = v
     first_pl = next(i for i, el in enumerate(root) if el.tag == "playlist")
@@ -60,7 +62,11 @@ def with_bridge(project, bridge, cut, n):
     ET.SubElement(pl, "property", name="shotcut:name").text = "V2"
     ET.SubElement(pl, "blank", length=str(cut))
     ET.SubElement(pl, "entry", producer="glidecut_test", **{"in": "0", "out": str(n - 1)})
-    tractor = root.findall("tractor")[-1]
+    tractors = root.findall("tractor")
+    # Kdenlive: the timeline is the sequence tractor; Shotcut: the last tractor
+    seq = [t for t in tractors if any((p.get("name") or "").startswith("kdenlive:sequenceproperties")
+                                      for p in t.findall("property"))]
+    tractor = seq[0] if seq else tractors[-1]
     root.insert(list(root).index(tractor), pl)
     tracks = tractor.findall("track")
     tractor.insert(list(tractor).index(tracks[-1]) + 1, ET.Element("track", producer="glidecut_v2"))
@@ -74,7 +80,8 @@ def with_bridge(project, bridge, cut, n):
     for k, v in (("a_track", "0"), ("b_track", str(len(tracks))), ("mlt_service", "qtblend"),
                  ("compositing", "0")):
         ET.SubElement(tr, "property", name=k).text = v
-    out = project[:-4] + ".v2test.mlt"
+    stem, ext = os.path.splitext(project)
+    out = stem + ".v2test" + ext
     tree.write(out, encoding="utf-8", xml_declaration=True)
     return out
 

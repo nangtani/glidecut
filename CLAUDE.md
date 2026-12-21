@@ -33,16 +33,27 @@ file is the working context.
 - `mlt/glidecut_mlt.py`: edits Kdenlive and Shotcut project files. It writes ProRes
   bridge clips that carry the original audio, and saves `<name>.glidecut.<ext>`.
   `.cmd`/`.sh` launchers create a venv on first run.
-- `mlt/glidecut_shotcut.py`: the Glidecut window for Shotcut (tkinter). Nothing can edit a
-  project Shotcut has open, so it never touches the project: it follows Shotcut's open
-  project (first entry of `projects=` in `recent.ini` under Shotcut's data folder), polls
-  the file, and on each save writes a silent ProRes bridge per cut to `glidecut_bridges/`.
-  The bridge starts **on** the cut (`CutPlan(take_a=0, take_b=N)`) so it snaps there when
-  dragged onto V2. File names carry a hash of the cut, N and engine, so unchanged cuts are
-  not remade. ffmpeg comes from the running shotcut.exe's folder (saved in
-  `%APPDATA%\Glidecut\shotcut.json`). `glidecut-shotcut.cmd/.sh` install numpy and
-  onnxruntime into the shared `.venv` and add a Start menu / applications-menu entry.
-  They need a Python with tkinter, which Blender's Python lacks.
+- `mlt/glidecut_window.py`: the Glidecut window for Shotcut and Kdenlive (tkinter). Nothing
+  can edit a project an editor has open, so it never touches the project: it follows the
+  open project, polls the file, and on each save writes a silent ProRes bridge per cut to
+  `glidecut_bridges/`.
+  - Shotcut's project: first entry of `projects=` in `recent.ini` under its data folder.
+  - Kdenlive's project: `[Recent Files]` in `kdenliverc` (`%LOCALAPPDATA%` on Windows,
+    `~/.config` on Linux). Newest is the **highest** `FileN`; `[$e]` keys use `$HOME`.
+    Kdenlive adds a project there when opened through File > Open, but **not** when opened
+    from the command line or Explorer. So the window also reads the running kdenlive.exe's
+    command line and matches its window title (`<name> / <profile> - Kdenlive`) to pick one.
+    (Checked with Kdenlive 26.12 on 2026-12-21.)
+  - If both editors run, it follows the more recently saved project; if neither runs, the
+    more recently saved of their last projects.
+  - The bridge starts **on** the cut (`CutPlan(take_a=0, take_b=N)`) so it snaps there when
+    dragged onto V2. File names carry a hash of the cut, N and engine, so unchanged cuts
+    are not remade. Clips from a `glidecut_bridges` folder never count as cuts.
+  - ffmpeg comes from the running shotcut.exe's or kdenlive.exe's folder (saved in
+    `%APPDATA%\Glidecut\window.json`; the older `shotcut.json` is still read).
+  - `glidecut-window.cmd/.sh` install numpy and onnxruntime into the shared `.venv` and add
+    a "Glidecut" Start menu / applications-menu entry, removing the older "Glidecut for
+    Shotcut" one. They need a Python with tkinter, which Blender's Python lacks.
 - `filmcraft/SPEC.md`: proposed `ai_morph_cut` transition for FilmCraft. FilmCraft has no
   plugin host; see storytold/filmcraft#5515 and #5892.
 - `build.py`: copies `engine/glidecut` into `blender/glide_cut/` and `mlt/`, then zips
@@ -57,13 +68,15 @@ blender --factory-startup --command extension validate dist/glide_cut-0.2.0.zip
 blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.mov [engine]
 "<blender python>" -I tests/test_rife.py <deps dir> <model.onnx>
 "<blender python>" -I tests/verify_mlt.py <melt bin dir> <before.mlt|kdenlive> <after> <cut frame> <N>
-"<blender python>" -I tests/verify_shotcut_bridge.py <shotcut bin dir> <project.mlt> <bridge.mov> <cut frame>
+"<blender python>" -I tests/verify_bridge.py <shotcut or kdenlive bin dir> <project.mlt|kdenlive> <bridge.mov> <cut frame>
 ```
 
-- `verify_shotcut_bridge.py` adds the bridge on a V2 track at the cut and renders with melt.
+- `verify_bridge.py` adds the bridge on a V2 track at the cut and renders with melt. In a
+  Kdenlive project it adds the track to the sequence tractor (the one with
+  `kdenlive:sequenceproperties.*`), in Shotcut to the last tractor.
   Shotcut writes V1's blend transition with `disable=1` while V1 is the only video track;
-  melt then ignores V2, so the test removes `disable` (as Shotcut does when V2 exists; not
-  yet confirmed by dropping a bridge in the real GUI).
+  melt then ignores V2, so the test removes `disable` (as Shotcut does when V2 exists).
+  Passes for both editors; dropping a bridge in either real GUI has not been checked yet.
 
 - The manifest's `[permissions]` text must be 64 characters or fewer, or validate fails.
 - `verify_mlt.py` renders both projects with melt and checks four things: same frame count,

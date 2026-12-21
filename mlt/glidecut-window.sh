@@ -1,8 +1,8 @@
 #!/bin/sh
-# Glidecut for Shotcut (Linux): opens the Glidecut window that sits next to Shotcut.
+# Glidecut window (Linux): sits next to Shotcut or Kdenlive and makes bridge clips.
 # First run: makes a private Python environment next to this file, installs numpy and
-# onnxruntime (the AI) into it (needs internet once), and adds "Glidecut for Shotcut"
-# to the applications menu.  Needs python3 with venv and tkinter
+# onnxruntime (the AI) into it (needs internet once), and adds "Glidecut" to the
+# applications menu.  Needs python3 with venv and tkinter
 # (Debian/Ubuntu: sudo apt install python3-venv python3-tk).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -19,18 +19,20 @@ if ! "$VENV/bin/python" -c "import numpy, onnxruntime" 2>/dev/null; then
     echo "onnxruntime could not be installed: Glidecut will use its non-AI engine."
     "$VENV/bin/python" -m pip install --quiet numpy; }
 fi
-DESK="${XDG_DATA_HOME:-$HOME/.local/share}/applications/glidecut-shotcut.desktop"
+APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+rm -f "$APPS/glidecut-shotcut.desktop"  # the Shotcut-only version's entry
+DESK="$APPS/glidecut.desktop"
 if [ ! -f "$DESK" ]; then
-  mkdir -p "$(dirname "$DESK")"
+  mkdir -p "$APPS"
   cat > "$DESK" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Glidecut for Shotcut
-Comment=Make bridge clips that hide jump cuts
-Exec="$VENV/bin/python" "$HERE/glidecut_shotcut.py"
+Name=Glidecut
+Comment=Bridge clips that hide jump cuts in Shotcut and Kdenlive
+Exec="$VENV/bin/python" "$HERE/glidecut_window.py"
 Terminal=false
 Categories=AudioVideo;Video;
 EOF
-  echo "Added \"Glidecut for Shotcut\" to the applications menu."
+  echo "Added \"Glidecut\" to the applications menu."
 fi
-exec "$VENV/bin/python" "$HERE/glidecut_shotcut.py" "$@"
+exec "$VENV/bin/python" "$HERE/glidecut_window.py" "$@"

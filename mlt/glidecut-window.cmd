@@ -1,8 +1,8 @@
 @echo off
-rem Glidecut for Shotcut (Windows): opens the Glidecut window that sits next to Shotcut.
+rem Glidecut window (Windows): sits next to Shotcut or Kdenlive and makes bridge clips.
 rem First run: makes a private Python environment next to this file, installs numpy and
-rem onnxruntime (the AI) into it (needs internet once), and adds "Glidecut for Shotcut"
-rem to the Start menu.  Needs Python 3.10+ from python.org (it includes the window toolkit).
+rem onnxruntime (the AI) into it (needs internet once), and adds "Glidecut" to the
+rem Start menu.  Needs Python 3.10+ from python.org (it includes the window toolkit).
 setlocal
 set "HERE=%~dp0"
 set "VENV=%HERE%.venv"
@@ -26,15 +26,18 @@ if errorlevel 1 (
 )
 
 :shortcut
-set "LNK=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Glidecut for Shotcut.lnk"
+set "MENU=%APPDATA%\Microsoft\Windows\Start Menu\Programs"
+rem the Shotcut-only version made a shortcut with another name
+if exist "%MENU%\Glidecut for Shotcut.lnk" del "%MENU%\Glidecut for Shotcut.lnk"
+set "LNK=%MENU%\Glidecut.lnk"
 if not exist "%LNK%" powershell -NoProfile -Command ^
   "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:LNK);" ^
   "$s.TargetPath=$env:VENV+'\Scripts\pythonw.exe';" ^
-  "$q=[char]34; $s.Arguments=$q+$env:HERE+'glidecut_shotcut.py'+$q;" ^
-  "$s.WorkingDirectory=$env:HERE; $s.Description='Glidecut for Shotcut'; $s.Save()" ^
-  && echo Added "Glidecut for Shotcut" to the Start menu.
+  "$q=[char]34; $s.Arguments=$q+$env:HERE+'glidecut_window.py'+$q;" ^
+  "$s.WorkingDirectory=$env:HERE; $s.Description='Glidecut for Shotcut and Kdenlive'; $s.Save()" ^
+  && echo Added "Glidecut" to the Start menu.
 
-start "" "%VENV%\Scripts\pythonw.exe" "%HERE%glidecut_shotcut.py" %*
+start "" "%VENV%\Scripts\pythonw.exe" "%HERE%glidecut_window.py" %*
 exit /b 0
 
 :nopython

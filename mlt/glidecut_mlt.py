@@ -209,6 +209,8 @@ class Project:
             for tr in self.root.findall("tractor"):
                 if prop(tr, "kdenlive:audio_track") == "1":
                     continue
+                if not any(t.get("producer") in byid for t in tr.findall("track")):
+                    continue  # a sequence or project tractor, not a track
                 n += 1
                 name = prop(tr, "kdenlive:track_name") or f"V{n}"
                 for t in tr.findall("track"):
