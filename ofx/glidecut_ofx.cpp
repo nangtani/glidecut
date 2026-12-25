@@ -675,5 +675,11 @@ OfxPlugin gPlugin = {kOfxImageEffectPluginApi, 1, "com.nangtani.glidecut", 0, 1,
 
 }  // namespace
 
-OfxExport OfxPlugin *OfxGetPlugin(int nth) { return nth == 0 ? &gPlugin : nullptr; }
-OfxExport int OfxGetNumberOfPlugins(void) { return 1; }
+// OfxExport only exports on Windows; elsewhere -fvisibility=hidden would hide these two.
+#ifdef _WIN32
+#define GLIDECUT_EXPORT OfxExport
+#else
+#define GLIDECUT_EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+GLIDECUT_EXPORT OfxPlugin *OfxGetPlugin(int nth) { return nth == 0 ? &gPlugin : nullptr; }
+GLIDECUT_EXPORT int OfxGetNumberOfPlugins(void) { return 1; }

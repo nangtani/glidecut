@@ -9,7 +9,7 @@ Cut. One engine, three front ends:
 | **Blender** 4.2–5.x (VSE) | Real add-on: *Strip > Glidecut* and a *Glidecut* sidebar tab | `dist/glide_cut-0.2.0.zip` |
 | **Shotcut** 26.x / **Kdenlive** 26.x | Neither has a plugin API that can make frames. A small window next to the editor makes a bridge clip for each jump cut every time you save; drag it onto V2 at the cut | `dist/glidecut-kdenlive-shotcut-ai-0.2.0.zip` (or the plain zip below) |
 | **Kdenlive** / **Shotcut** (older way) | A tool edits the saved, closed project (`.kdenlive` / `.mlt`) | `dist/glidecut-kdenlive-0.2.0.zip` |
-| **OpenFX hosts** (prototype) | A real OpenFX plugin: a transition for editors, a node for compositors. Tested in DaVinci Resolve 21 and Natron 2.5, on Windows only | build it with `ofx/build_ofx.py` |
+| **OpenFX hosts** (prototype) | A real OpenFX plugin: a transition for editors, a node for compositors. Tested in DaVinci Resolve 21 (Windows) and Natron 2.5 (Windows and Linux) | build it with `ofx/build_ofx.py` |
 | **FilmCraft** | No plugin host yet: specification for an `ai_morph_cut` transition | `filmcraft/SPEC.md` |
 
 Works on Windows and Linux (and macOS). No GPU needed.
