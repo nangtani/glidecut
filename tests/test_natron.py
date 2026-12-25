@@ -83,6 +83,10 @@ def main(natron, path_a, path_b, ff):
     write(b, f"{d}/b.mov")
     exe = os.path.join(natron, "NatronRenderer" + (".exe" if os.name == "nt" else ""))
     env = {**os.environ, "OFX_PLUGIN_PATH": os.path.join(ROOT, "dist")}
+    # Natron 2.6's default colour config has no "rec709", which its own video reader asks for
+    ocio = os.path.join(natron, "Resources", "OpenColorIO-Configs", "nuke-default", "config.ocio")
+    if os.path.isfile(ocio):
+        env.setdefault("OCIO", os.path.abspath(ocio))
     t0 = time.time()
     for mode in MODES:
         os.makedirs(f"{d}/out_{mode}")

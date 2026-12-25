@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  engine:
+    name: Engine and packages, Python ${{ matrix.python-version }}
+    # A branch in this repository is already tested by its push; only forks need this event
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.13']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install numpy
+      - run: python build.py
+      - run: python tests/test_engine.py
+
+  openfx:
+    name: OpenFX plugin on ${{ matrix.os }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            ort: onnxruntime-linux-x64-1.32.0.tgz
+            ort-sha256: bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
+          - os: windows-latest
+            ort: onnxruntime-win-x64-1.32.0.zip
+            ort-sha256: aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127
+    env:
+      NATRON: Natron-2.5.0-Linux-x86_64-no-installer
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/cache@v6
+        with:
+          path: downloads
+          key: openfx-${{ matrix.os }}-${{ hashFiles('.github/workflows/ci.yml') }}
+      - name: Download OpenFX, ONNX Runtime, the RIFE model and Natron
+        run: |
+          mkdir -p downloads .deps/openfx/ofx .deps/openfx/ort .deps/openfx/natron models
+          get() {  # sha256, URL
+            local f="downloads/${2##*/}"
+            [ -f "$f" ] || curl -fsSL --retry 5 --retry-all-errors -o "$f" "$2"
+            echo "$1  $f" | sha256sum -c
+          }
+          gh=https://github.com
+          # Only the headers are used, and they are the same for every system
+          get cc2c2f1b3fb44ccd956c921bf0bc7feeae5b757981d4d1010ec6179bb8adb64e \
+            $gh/AcademySoftwareFoundation/openfx/releases/download/OFX_Release_1.5.1/openfx-linux-ubuntu-1.5.1.tar.gz
+          get ${{ matrix.ort-sha256 }} \
+            $gh/microsoft/onnxruntime/releases/download/v1.32.0/${{ matrix.ort }}
+          get 172fe975c1775134bb87108e4ec6d1a89e861cc5d3be2ac23bf08afe5ed626b8 \
+            $gh/AmusementClub/vs-mlrt/releases/download/external-models/rife_v4.25.7z
+          tar xzf downloads/openfx-linux-ubuntu-1.5.1.tar.gz -C .deps/openfx/ofx
+          case "${{ matrix.ort }}" in
+            *.zip) unzip -q "downloads/${{ matrix.ort }}" -d .deps/openfx/ort ;;
+            *) tar xzf "downloads/${{ matrix.ort }}" -C .deps/openfx/ort ;;
+          esac
+          7z e -y -omodels downloads/rife_v4.25.7z rife_v2/rife_v4.25.onnx
+          if [ "$RUNNER_OS" = Linux ]; then
+            get 1b423f983e89f6e3811fdabcf08caced3367ca24568dfdfe48a3a86c1ae95fa1 \
+              $gh/NatronGitHub/Natron/releases/download/v2.5.0/$NATRON.tar.xz
+            tar xJf downloads/$NATRON.tar.xz -C .deps/openfx/natron
+          fi
+      - run: pip install numpy onnxruntime==1.32.0 imageio-ffmpeg
+      - name: Make the test clips
+        run: |
+          ffmpeg=$(python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())" | tr '\\' '/')
+          echo "FFMPEG=$ffmpeg" >> "$GITHUB_ENV"
+          mkdir -p tests/xxyy
+          clip() { "$ffmpeg" -v error -y -f lavfi -i testsrc2=s=640x360:r=25 -vf "trim=start_frame=$1:end_frame=$2,setpts=PTS-STARTPTS" -c:v ffv1 "$3"; }
+          clip 0 34 tests/xxyy/a.mkv
+          clip 50 64 tests/xxyy/b.mkv
+      - run: python ofx/build_ofx.py
+      - name: Plugin in a stand-in host
+        run: python tests/test_ofx.py tests/xxyy/a.mkv tests/xxyy/b.mkv "$FFMPEG"
+      - name: AI engine
+        run: python tests/test_rife.py .deps models/rife_v4.25.onnx
+      - name: Plugin in Natron
+        if: runner.os == 'Linux'
+        run: python tests/test_natron.py ".deps/openfx/natron/$NATRON" tests/xxyy/a.mkv tests/xxyy/b.mkv "$FFMPEG"

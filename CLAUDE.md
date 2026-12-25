@@ -109,6 +109,11 @@ PYTHONPATH=.deps "<blender python>" tests/test_natron.py <natron bin dir> <clip 
 - `test_natron.py` builds a project in one Natron run and renders it in a second, because reader
   settings made by a script don't fully apply in the same run. The first run ends with a crash
   code (Natron's own, it happens without Glidecut too), after the project is saved.
+  It also passes on a Natron 2.6 test build (2026-12-20, Linux). That one's default colour config
+  lacks the `rec709` its video reader asks for, so the test sets `OCIO` to Natron's `nuke-default`.
+- CI (`.github/workflows/ci.yml`) runs on every push: the packages and `test_engine.py` on Linux;
+  the OpenFX build, `test_ofx.py` and `test_rife.py` on Linux and Windows; `test_natron.py` with
+  Natron 2.5.0 on Linux. Blender, Shotcut and Kdenlive are not tested there.
 
 - The manifest's `[permissions]` text must be 64 characters or fewer, or validate fails.
 - `verify_mlt.py` renders both projects with melt and checks four things: same frame count,
