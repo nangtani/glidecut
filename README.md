@@ -9,6 +9,7 @@ Cut. One engine, three front ends:
 | **Blender** 4.2–5.x (VSE) | Real add-on: *Strip > Glidecut* and a *Glidecut* sidebar tab | `dist/glide_cut-0.2.0.zip` |
 | **Shotcut** 26.x / **Kdenlive** 26.x | Neither has a plugin API that can make frames. A small window next to the editor makes a bridge clip for each jump cut every time you save; drag it onto V2 at the cut | `dist/glidecut-kdenlive-shotcut-ai-0.2.0.zip` (or the plain zip below) |
 | **Kdenlive** / **Shotcut** (older way) | A tool edits the saved, closed project (`.kdenlive` / `.mlt`) | `dist/glidecut-kdenlive-0.2.0.zip` |
+| **OpenFX hosts** (prototype) | A real OpenFX plugin: a transition for editors, a node for compositors. Tested in DaVinci Resolve 21 and Natron 2.5, on Windows only | build it with `ofx/build_ofx.py` |
 | **FilmCraft** | No plugin host yet: specification for an `ai_morph_cut` transition | `filmcraft/SPEC.md` |
 
 Works on Windows and Linux (and macOS). No GPU needed.
@@ -160,6 +161,25 @@ What it does to the project:
 ffmpeg and ffprobe are taken from the Kdenlive or Shotcut program folder, from PATH,
 or from `--ffmpeg <folder>`.
 
+## OpenFX plugin (prototype)
+
+`ofx/glidecut_ofx.cpp` is Glidecut as a compiled OpenFX plugin, with the RIFE model and
+ONNX Runtime inside its bundle. It has the AI engine and a plain dissolve, not `flow`.
+
+* **As a transition** (for editors that take OpenFX transitions): put it on the cut like a
+  cross dissolve. It morphs from the outgoing frame at the start of the transition to the
+  incoming frame at its end. DaVinci Resolve only hands over the two frames playing at each
+  moment, so there it morphs between the two clips while both keep moving. As with any
+  transition, both clips need spare frames beyond the cut.
+* **As a node** (Natron): connect the clip to **A** and set **Cut frame** to the first frame
+  after the cut and **Frames** to the bridge length. If the two sides are separate clips,
+  connect the second to **B**, placed on the timeline where it should play.
+
+Build with `python ofx/build_ofx.py`, then copy `dist/Glidecut.ofx.bundle` to
+`C:\Program Files\Common Files\OFX\Plugins` (Linux: `/usr/OFX/Plugins`), or point the
+`OFX_PLUGIN_PATH` environment variable at the folder that holds it. New frames take
+seconds each at 1080p; finished ones are kept in memory, so replaying is much faster.
+
 ## Helper protocol (for FilmCraft or any other host)
 
 `python -m glidecut serve` speaks JSON lines on stdin/stdout (`hello`, `bridge`,
@@ -182,6 +202,9 @@ blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.
 `verify_bridge.py` puts the bridge on a new V2 track at the cut (what dragging it
 there does), renders with melt and checks that only the bridge frames change, that
 they show the bridge clip, and that they move from before the cut to after it.
+
+`test_ofx.py` loads the built OpenFX plugin in a small stand-in editor and compares it with
+the Python engine; `test_natron.py` does the same in real Natron (usage is at the top of each).
 
 `verify_mlt.py` renders the project before and after with melt (the engine inside
 Kdenlive and Shotcut) and checks: same length, identical audio, unchanged frames outside

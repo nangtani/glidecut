@@ -54,6 +54,21 @@ file is the working context.
   - `glidecut-window.cmd/.sh` install numpy and onnxruntime into the shared `.venv` and add
     a "Glidecut" Start menu / applications-menu entry, removing the older "Glidecut for
     Shotcut" one. They need a Python with tkinter, which Blender's Python lacks.
+- `ofx/glidecut_ofx.cpp`: OpenFX plugin prototype (C++17, raw OpenFX C API, RIFE through the
+  ONNX Runtime C++ API, no `flow` engine). `ofx/build_ofx.py` makes
+  `dist/Glidecut.ofx.bundle`; `build.py` does not build it.
+  - Two contexts. Transition: key frames are where the host's `Transition` value is 0 and 1,
+    worked out from its slope. General: `cutFrame`/`frames`, same split as `plan_cut`; with
+    B unconnected, A is one already-cut clip.
+  - It must set `kOfxImageEffectFrameVarying` in GetClipPreferences, or Natron reuses one frame.
+  - Natron and Nuke hand over linear light, which is converted to sRGB for RIFE (`colour`).
+  - onnxruntime.dll is loaded by full path: System32 has an older one.
+  - DaVinci Resolve 21.2.2 (checked by exporting a cut): transition times are 0..N-1, values
+    (i + 0.5) / N, GetFramesNeeded is never called, and clipGetImage ignores the time asked for
+    and returns the current frames. Its scripting can add the transition:
+    `item:AddTransition({type="Glidecut", category="ofx", ...})`, run from Workspace > Scripts.
+  - `GLIDECUT_LOG=<file>` records what a host asks for and hands over.
+  - Not tested: playback and the controls in Resolve's window, other editors, Linux, Natron's window.
 - `filmcraft/SPEC.md`: proposed `ai_morph_cut` transition for FilmCraft. FilmCraft has no
   plugin host; see storytold/filmcraft#5515 and #5892.
 - `build.py`: copies `engine/glidecut` into `blender/glide_cut/` and `mlt/`, then zips
@@ -67,6 +82,9 @@ python build.py
 blender --factory-startup --command extension validate dist/glide_cut-0.2.0.zip
 blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.mov [engine]
 "<blender python>" -I tests/test_rife.py <deps dir> <model.onnx>
+python ofx/build_ofx.py
+PYTHONPATH=.deps "<blender python>" tests/test_ofx.py <clip A> <clip B> <ffmpeg>
+PYTHONPATH=.deps "<blender python>" tests/test_natron.py <natron bin dir> <clip A> <clip B> <ffmpeg>
 "<blender python>" -I tests/verify_mlt.py <melt bin dir> <before.mlt|kdenlive> <after> <cut frame> <N>
 "<blender python>" -I tests/verify_bridge.py <shotcut or kdenlive bin dir> <project.mlt|kdenlive> <bridge.mov> <cut frame>
 ```
@@ -77,6 +95,13 @@ blender -b --factory-startup --python tests/test_blender.py -- tests/media/test.
   Shotcut writes V1's blend transition with `disable=1` while V1 is the only video track;
   melt then ignores V2, so the test removes `disable` (as Shotcut does when V2 exists).
   Passes for both editors; dropping a bridge in either real GUI has not been checked yet.
+
+- OpenFX downloads, unpacked under the git-ignored `.deps/openfx/`: `ofx/` (AcademySoftwareFoundation
+  openfx 1.5.1, `openfx-windows-no-cuda-1.5.1.tar.gz`), `ort/` (`onnxruntime-win-x64-1.32.0.zip`)
+  and `natron/` (Natron 2.5.0 Windows zip). `tests/xxyy/*.mkv` are the A and B clips.
+- `test_natron.py` builds a project in one Natron run and renders it in a second, because reader
+  settings made by a script don't fully apply in the same run. The first run ends with a crash
+  code (Natron's own, it happens without Glidecut too), after the project is saved.
 
 - The manifest's `[permissions]` text must be 64 characters or fewer, or validate fails.
 - `verify_mlt.py` renders both projects with melt and checks four things: same frame count,
