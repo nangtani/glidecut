@@ -80,7 +80,7 @@ jobs:
             $gh/AmusementClub/vs-mlrt/releases/download/external-models/rife_v4.25.7z
           tar xzf downloads/openfx-linux-ubuntu-1.5.1.tar.gz -C .deps/openfx/ofx
           case "${{ matrix.ort }}" in
-            *.zip) unzip -q "downloads/${{ matrix.ort }}" -d .deps/openfx/ort ;;
+            *.zip) 7z x -y -o.deps/openfx/ort "downloads/${{ matrix.ort }}" ;;
             *) tar xzf "downloads/${{ matrix.ort }}" -C .deps/openfx/ort ;;
           esac
           7z e -y -omodels downloads/rife_v4.25.7z rife_v2/rife_v4.25.onnx
@@ -103,6 +103,12 @@ jobs:
         run: python tests/test_ofx.py tests/xxyy/a.mkv tests/xxyy/b.mkv "$FFMPEG"
       - name: AI engine
         run: python tests/test_rife.py .deps models/rife_v4.25.onnx
+      - name: Install the system libraries Natron needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libasound2t64 libgl1 libglu1-mesa libopengl0 \
+            libsm6 libxcursor1 libxfixes3 libxi6 libxinerama1 libxrandr2 libxrender1
       - name: Plugin in Natron
         if: runner.os == 'Linux'
         run: python tests/test_natron.py ".deps/openfx/natron/$NATRON" tests/xxyy/a.mkv tests/xxyy/b.mkv "$FFMPEG"
