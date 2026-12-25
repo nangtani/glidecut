@@ -167,7 +167,8 @@ or from `--ffmpeg <folder>`.
 ONNX Runtime inside its bundle. It has the AI engine and a plain dissolve, not `flow`.
 
 * **As a transition** (for editors that take OpenFX transitions): put it on the cut like a
-  cross dissolve. It morphs from the outgoing frame at the start of the transition to the
+  cross dissolve and make it short: 5-9 frames works best, and it morphs over its whole length.
+  It morphs from the outgoing frame at the start of the transition to the
   incoming frame at its end. DaVinci Resolve only hands over the two frames playing at each
   moment, so there it morphs between the two clips while both keep moving. As with any
   transition, both clips need spare frames beyond the cut.
@@ -177,8 +178,10 @@ ONNX Runtime inside its bundle. It has the AI engine and a plain dissolve, not `
 
 Build with `python ofx/build_ofx.py`, then copy `dist/Glidecut.ofx.bundle` to
 `C:\Program Files\Common Files\OFX\Plugins` (Linux: `/usr/OFX/Plugins`), or point the
-`OFX_PLUGIN_PATH` environment variable at the folder that holds it. New frames take
-seconds each at 1080p; finished ones are kept in memory, so replaying is much faster.
+`OFX_PLUGIN_PATH` environment variable at the folder that holds it. New frames
+take a few seconds each at 1080p on a laptop without a graphics card; finished ones are kept in
+memory, so replaying is much faster. **AI speed** is Fast by default: above 1600 pixels the AI
+finds the motion on a smaller copy, then moves the full-size frames. Full size is slower.
 
 ## Helper protocol (for FilmCraft or any other host)
 

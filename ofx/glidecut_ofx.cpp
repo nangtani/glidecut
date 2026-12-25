@@ -18,11 +18,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <list>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -56,6 +59,26 @@ const char *kFrom = kOfxImageEffectTransitionSourceFromClipName;
 const char *kTo = kOfxImageEffectTransitionSourceToClipName;
 enum Engine { kAuto = 0, kRife = 1, kDissolve = 2 };
 enum Colour { kColourAuto = 0, kDisplay = 1, kLinear = 2 };
+enum Speed { kFast = 0, kFullSize = 1 };
+
+// Calls f(y) for every y in [y1, y2), split over the CPU cores.  f must not throw.
+template <class F> void parallelRows(int y1, int y2, F f) {
+  const int n = std::clamp(int(std::thread::hardware_concurrency()), 1, 16);
+  auto part = [&](int k) {
+    const int64_t rows = std::max(0, y2 - y1);
+    for (int y = y1 + int(rows * k / n), end = y1 + int(rows * (k + 1) / n); y < end; ++y) f(y);
+  };
+  std::vector<std::thread> pool;
+  int started = 1;
+  try {
+    pool.reserve(n);
+    for (; started < n; ++started) pool.emplace_back(part, started);
+  } catch (...) {  // no more threads to be had: do the rest here
+  }
+  part(0);
+  for (int k = started; k < n; ++k) part(k);
+  for (auto &t : pool) t.join();
+}
 
 // ------------------------------------------------------------------ files
 
@@ -101,7 +124,20 @@ class Rife {
     env = Ort::Env(ORT_LOGGING_LEVEL_ERROR, "glidecut");
     Ort::SessionOptions opt;
     opt.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-    session = Ort::Session(env, model.c_str(), opt);
+    // RIFE's last step warps both frames along its motion field and mixes them with a mask.
+    // Also asking for those two lets run() analyse a smaller picture and still warp the
+    // full-size frames.  Protobuf merges a repeated "graph" field, so the extra outputs can
+    // simply be appended to the model file.
+    std::ifstream f(model, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const std::string extra = field(12, field(1, kGrid)) + field(12, field(1, kMask));
+    const std::string more = bytes + field(7, extra);
+    try {
+      session = Ort::Session(env, more.data(), more.size(), opt);
+      canShrink = true;
+    } catch (const Ort::Exception &) {  // another export of RIFE, with other names inside
+      session = Ort::Session(env, bytes.data(), bytes.size(), opt);
+    }
     Ort::AllocatorWithDefaultOptions a;
     if (session.GetInputCount() != 1) throw std::runtime_error("this RIFE model has an unsupported layout");
     auto info = session.GetInputTypeInfo(0);  // must outlive the view taken from it
@@ -113,36 +149,55 @@ class Rife {
     out = session.GetOutputNameAllocated(0, a).get();
   }
 
+  // How much smaller the picture is that RIFE looks at: 1080p and 4K are both analysed at 960 wide.
+  static int shrinkFor(int w, int h, bool fast) {
+    const int m = std::max(w, h);
+    return !fast || m < 1600 ? 1 : m < 3200 ? 2 : 4;
+  }
+
   // a, b: H*W*3 interleaved, top row first, display-referred 0..1.
-  std::vector<float> run(const std::vector<float> &a, const std::vector<float> &b, int w, int h, float t) {
-    const int pw = (w + 63) / 64 * 64, ph = (h + 63) / 64 * 64;
+  std::vector<float> run(const std::vector<float> &a, const std::vector<float> &b, int w, int h, float t, bool fast) {
+    const int k = canShrink ? shrinkFor(w, h, fast) : 1;
+    const int pw = (w + 64 * k - 1) / (64 * k) * 64, ph = (h + 64 * k - 1) / (64 * k) * 64;  // size RIFE sees
     const size_t plane = size_t(pw) * ph;
     std::vector<float> x(plane * 7);
     for (int s = 0; s < 2; ++s) {
       const float *src = (s ? b : a).data();
-      for (int y = 0; y < ph; ++y) {
-        const float *row = src + size_t(std::min(y, h - 1)) * w * 3;
-        for (int c = 0; c < 3; ++c) {
-          float *d = x.data() + plane * (s * 3 + c) + size_t(y) * pw;
-          for (int i = 0; i < pw; ++i) d[i] = row[std::min(i, w - 1) * 3 + c];
+      parallelRows(0, ph, [&](int y) {
+        for (int i = 0; i < pw; ++i) {
+          float sum[3] = {0, 0, 0};
+          for (int v = 0; v < k; ++v)
+            for (int u = 0; u < k; ++u) {
+              const float *p = src + (size_t(std::min(y * k + v, h - 1)) * w + std::min(i * k + u, w - 1)) * 3;
+              for (int c = 0; c < 3; ++c) sum[c] += p[c];
+            }
+          for (int c = 0; c < 3; ++c) x[plane * (s * 3 + c) + size_t(y) * pw + i] = sum[c] / (k * k);
         }
-      }
+      });
     }
     std::fill(x.begin() + plane * 6, x.end(), t);
     const int64_t dims[4] = {1, 7, ph, pw};
     auto mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     auto tensor = Ort::Value::CreateTensor<float>(mem, x.data(), x.size(), dims, 4);
-    const char *ins[] = {in.c_str()}, *outs[] = {out.c_str()};
-    auto res = session.Run(Ort::RunOptions{nullptr}, ins, &tensor, 1, outs, 1);
+    const char *ins[] = {in.c_str()}, *whole[] = {out.c_str()}, *parts[] = {kGrid, kMask};
+    auto res = session.Run(Ort::RunOptions{nullptr}, ins, &tensor, 1, k > 1 ? parts : whole, k > 1 ? 2 : 1);
     auto rs = res[0].GetTensorTypeAndShapeInfo().GetShape();
-    if (rs.size() != 4 || rs[1] < 3 || rs[2] < h || rs[3] < w) throw std::runtime_error("unexpected RIFE output size");
     const float *y = res[0].GetTensorData<float>();
-    const size_t oplane = size_t(rs[2]) * rs[3];
     std::vector<float> r(size_t(w) * h * 3);
-    for (int j = 0; j < h; ++j)
+    if (k > 1) {
+      auto ms = res[1].GetTensorTypeAndShapeInfo().GetShape();
+      if (rs != std::vector<int64_t>{2, 2, ph, pw} || ms != std::vector<int64_t>{1, 1, ph, pw})
+        throw std::runtime_error("unexpected RIFE motion size");
+      warp(a.data(), b.data(), w, h, k, y, res[1].GetTensorData<float>(), pw, ph, r.data());
+      return r;
+    }
+    if (rs.size() != 4 || rs[1] < 3 || rs[2] < h || rs[3] < w) throw std::runtime_error("unexpected RIFE output size");
+    const size_t oplane = size_t(rs[2]) * rs[3];
+    parallelRows(0, h, [&](int j) {
       for (int i = 0; i < w; ++i)
         for (int c = 0; c < 3; ++c)
           r[(size_t(j) * w + i) * 3 + c] = std::clamp(y[oplane * c + size_t(j) * rs[3] + i], 0.f, 1.f);
+    });
     return r;
   }
 
@@ -166,6 +221,60 @@ class Rife {
     Ort::InitApi(api);
     done = true;
   }
+
+  static constexpr const char *kGrid = "/Add_8_output_0", *kMask = "/Sigmoid_output_0";
+
+  static std::string field(int number, const std::string &body) {  // one length-delimited protobuf field
+    std::string s(1, char(number << 3 | 2));
+    size_t n = body.size();
+    for (; n > 127; n >>= 7) s += char(n & 127 | 128);
+    return s + char(n) + body;
+  }
+
+  // Bilinear, edges repeated; `step` floats from one pixel to the next.
+  struct Tap {
+    size_t i00, i01, i10, i11;
+    float w00, w01, w10, w11;
+    Tap(float x, float y, int w, int h) {
+      x = x > 0 ? std::min(x, float(w - 1)) : 0.f;  // also turns NaN into 0
+      y = y > 0 ? std::min(y, float(h - 1)) : 0.f;
+      const int x0 = int(x), y0 = int(y), x1 = std::min(x0 + 1, w - 1), y1 = std::min(y0 + 1, h - 1);
+      const float fx = x - x0, fy = y - y0;
+      i00 = size_t(y0) * w + x0, i01 = size_t(y0) * w + x1, i10 = size_t(y1) * w + x0, i11 = size_t(y1) * w + x1;
+      w00 = (1 - fx) * (1 - fy), w01 = fx * (1 - fy), w10 = (1 - fx) * fy, w11 = fx * fy;
+    }
+    float of(const float *p, int step = 1) const {
+      return p[i00 * step] * w00 + p[i01 * step] * w01 + p[i10 * step] * w10 + p[i11 * step] * w11;
+    }
+  };
+
+  // Warp the full-size frames along the motion found at 1/k size and mix them with the mask.
+  // grid: where to look in a and in b, [2][x, y][gh][gw], -1..1 from first to last pixel.
+  static void warp(const float *a, const float *b, int w, int h, int k, const float *grid, const float *mask, int gw,
+                   int gh, float *r) {
+    const size_t plane = size_t(gw) * gh;
+    std::vector<float> move(plane * 4);  // the same as distances, in full-size pixels
+    for (int s = 0; s < 2; ++s)
+      parallelRows(0, gh, [&](int y) {
+        for (int x = 0; x < gw; ++x) {
+          const size_t i = size_t(y) * gw + x;
+          move[plane * (s * 2) + i] = ((grid[plane * (s * 2) + i] + 1) * (gw - 1) / 2 - x) * k;
+          move[plane * (s * 2 + 1) + i] = ((grid[plane * (s * 2 + 1) + i] + 1) * (gh - 1) / 2 - y) * k;
+        }
+      });
+    parallelRows(0, h, [&](int y) {
+      for (int x = 0; x < w; ++x) {
+        const Tap g((x + .5f) / k - .5f, (y + .5f) / k - .5f, gw, gh);
+        const float m = g.of(mask);
+        const Tap pa(x + g.of(&move[0]), y + g.of(&move[plane]), w, h);
+        const Tap pb(x + g.of(&move[plane * 2]), y + g.of(&move[plane * 3]), w, h);
+        float *d = r + (size_t(y) * w + x) * 3;
+        for (int c = 0; c < 3; ++c) d[c] = std::clamp(pa.of(a + c, 3) * m + pb.of(b + c, 3) * (1 - m), 0.f, 1.f);
+      }
+    });
+  }
+
+  bool canShrink = false;
   Ort::Env env{nullptr};
   Ort::Session session{nullptr};
   std::string in, out;
@@ -196,10 +305,10 @@ uint64_t hashBytes(const void *p, size_t n, uint64_t h) {
 }
 
 std::vector<float> rifeFrame(const fs::path &model, const std::vector<float> &a, const std::vector<float> &b,
-                             int w, int h, float t) {
+                             int w, int h, float t, bool fast) {
   uint64_t key = hashBytes(a.data(), a.size() * 4, 0xCBF29CE484222325ull);
   key = hashBytes(b.data(), b.size() * 4, key);
-  const int32_t dims[2] = {w, h};
+  const int32_t dims[3] = {w, h, Rife::shrinkFor(w, h, fast)};
   key = hashBytes(dims, sizeof dims, hashBytes(&t, sizeof t, key));
   const auto name = model.u8string();
   key = hashBytes(name.data(), name.size(), key);
@@ -216,7 +325,7 @@ std::vector<float> rifeFrame(const fs::path &model, const std::vector<float> &a,
     gRife.reset();
     gRife = std::make_unique<Rife>(model);
   }
-  std::vector<float> r = gRife->run(a, b, w, h, t);
+  std::vector<float> r = gRife->run(a, b, w, h, t, fast);
   Cached c{key, std::vector<uint16_t>(r.size())};
   for (size_t i = 0; i < r.size(); ++i) c.px[i] = uint16_t(r[i] * 65535.f + .5f);
   gCacheBytes += c.px.size() * 2;
@@ -410,16 +519,17 @@ struct Image {  // an OFX image, released when it goes out of scope
 std::vector<float> readRGB(const Image &im, bool linear) {
   const int w = im.w(), h = im.hgt();
   std::vector<float> r(size_t(w) * h * 3);
-  float *d = r.data();
-  for (int y = im.y2 - 1; y >= im.y1; --y)
+  parallelRows(0, h, [&](int j) {
+    float *d = r.data() + size_t(j) * w * 3;
     for (int x = im.x1; x < im.x2; ++x) {
-      const char *p = im.at(x, y);
+      const char *p = im.at(x, im.y2 - 1 - j);
       for (int c = 0; c < 3; ++c) {
         float v = im.get(p, c);
         v = v > 0 ? std::min(v, 1.f) : 0.f;  // also turns NaN into 0
         *d++ = linear ? toDisplay(v) : v;
       }
     }
+  });
   return r;
 }
 
@@ -476,7 +586,7 @@ OfxStatus render(OfxImageEffectHandle e, OfxPropertySetHandle in) {
   if (engine != kDissolve) {
     const fs::path model = findModel(modelParam(e));
     if (!model.empty()) {
-      px = rifeFrame(model, ra, rb, w, h, plan.t);
+      px = rifeFrame(model, ra, rb, w, h, plan.t, getInt(e, "speed", kFast) == kFast);
     } else if (engine == kRife) {
       say(e, "no RIFE model (.onnx) found");
       return kOfxStatFailed;
@@ -487,7 +597,7 @@ OfxStatus render(OfxImageEffectHandle e, OfxPropertySetHandle in) {
     for (size_t i = 0; i < px.size(); ++i) px[i] = (1 - plan.t) * ra[i] + plan.t * rb[i];
   }
 
-  for (int y = wy1; y < wy2; ++y)
+  parallelRows(wy1, wy2, [&](int y) {
     for (int x = wx1; x < wx2; ++x) {
       char *d = out.at(x, y);
       if (x < a.x1 || x >= a.x2 || y < a.y1 || y >= a.y2) {
@@ -502,6 +612,7 @@ OfxStatus render(OfxImageEffectHandle e, OfxPropertySetHandle in) {
         out.set(d, 3, (1 - plan.t) * aa + plan.t * ab);
       }
     }
+  });
   return kOfxStatOK;
 }
 
@@ -562,6 +673,9 @@ OfxStatus describe(OfxImageEffectHandle e) {
   gProp->propSetString(p, kOfxImageEffectPropSupportedPixelDepths, 0, kOfxBitDepthFloat);
   gProp->propSetString(p, kOfxImageEffectPropSupportedPixelDepths, 1, kOfxBitDepthShort);
   gProp->propSetString(p, kOfxImageEffectPropSupportedPixelDepths, 2, kOfxBitDepthByte);
+  // Not part of OpenFX: the length, in frames, a new transition should have.  FilmCraft reads it;
+  // other hosts refuse or ignore it, which is fine.  6 frames are 5 new pictures.
+  gProp->propSetDouble(p, "org.filmcraft.PreferredTransitionDuration", 0, 6);
   gProp->propSetInt(p, kOfxImageEffectPropTemporalClipAccess, 0, 1);
   gProp->propSetInt(p, kOfxImageEffectPropSupportsTiles, 0, 0);  // the model needs whole frames
   gProp->propSetInt(p, kOfxImageEffectPropSupportsMultiResolution, 0, 0);
@@ -627,6 +741,10 @@ OfxStatus describeInContext(OfxImageEffectHandle e, OfxPropertySetHandle in) {
   }
   defineChoice(set, "engine", "Engine", "Auto uses the AI when its model is found, else a dissolve",
                {"Auto", "AI (RIFE)", "Dissolve"});
+  defineChoice(set, "speed", "AI speed",
+               "Fast finds the motion on a smaller copy of the picture, then moves the full-size frames. "
+               "Full size is about three times slower and only differs above 1600 pixels",
+               {"Fast", "Full size"});
   defineChoice(set, "colour", "Colour",
                "How the editor hands over pixels. Auto: linear light in Natron and Nuke, normal video elsewhere",
                {"Auto", "Normal video", "Linear light"});

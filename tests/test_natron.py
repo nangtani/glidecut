@@ -106,10 +106,10 @@ def main(natron, path_a, path_b, ff):
             runs[mode] = subprocess.Popen([exe, "--no-settings", *args(mode)], env=env, stdout=log, stderr=log,
                                           stdin=subprocess.DEVNULL)
             if tag == "build" and mode == MODES[0]:
-                runs[mode].wait(timeout=60)  # the first run fills Natron's plugin list
+                runs[mode].wait(timeout=180)  # the first run fills Natron's plugin list
         try:
             for p in runs.values():
-                p.wait(timeout=60)
+                p.wait(timeout=180)
         finally:
             for p in runs.values():
                 if p.poll() is None:

@@ -58,7 +58,12 @@ file is the working context.
   ONNX Runtime C++ API, no `flow` engine). `ofx/build_ofx.py` makes
   `dist/Glidecut.ofx.bundle`; `build.py` does not build it.
   - Two contexts. Transition: key frames are where the host's `Transition` value is 0 and 1,
-    worked out from its slope. General: `cutFrame`/`frames`, same split as `plan_cut`; with
+    worked out from its slope. The
+    bridge is always the whole transition, so the block on the timeline shows what changes (a
+    `frames` setting inside a longer transition was tried and rejected by the maintainer). The host picks
+    the length. OpenFX has no way to ask for one, so the plugin sets a property of our own,
+    `org.filmcraft.PreferredTransitionDuration` (6); the maintainer's FilmCraft fork reads it from
+    any plugin and otherwise uses its 30-frame setting. Other hosts ignore it. General: `cutFrame`/`frames`, same split as `plan_cut`; with
     B unconnected, A is one already-cut clip.
   - It must set `kOfxImageEffectFrameVarying` in GetClipPreferences, or Natron reuses one frame.
   - Natron and Nuke hand over linear light, which is converted to sRGB for RIFE (`colour`).
@@ -67,6 +72,13 @@ file is the working context.
     (i + 0.5) / N, GetFramesNeeded is never called, and clipGetImage ignores the time asked for
     and returns the current frames. Its scripting can add the transition:
     `item:AddTransition({type="Glidecut", category="ofx", ...})`, run from Workspace > Scripts.
+  - Speed: RIFE v4.25 ends in "warp both frames, mix with a mask". The plugin adds the warp grid
+    and the mask as model outputs (`kGrid`, `kMask`; appended to the file's bytes in memory), runs
+    RIFE at 1/2 (1080p) or 1/4 (4K) size and warps the full-size frames itself. Same error against
+    held-back real frames as full size, about 3x faster. `speed` = Full size turns it off. Only
+    the plugin does this; `rife.py` still runs at full size.
+  - OpenFX only gives a plugin its input frames inside a render call, so it can't make frames
+    ahead in Resolve. Resolve's own render cache is the way to get them made in the background.
   - `GLIDECUT_LOG=<file>` records what a host asks for and hands over.
   - Linux: the build uses `-fvisibility=hidden` and `OfxExport` only exports on Windows, so the two
     entry points set their visibility themselves. Without that no host can load the plugin.

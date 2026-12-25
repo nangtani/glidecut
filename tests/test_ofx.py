@@ -5,7 +5,8 @@
 e.g.  tests/test_ofx.py tests/xxyy/0001-0034.mkv tests/xxyy/0035-0048.mkv C:/.../ffmpeg.exe
 
 Checks both contexts (transition, general), 8/16-bit and float pixels, linear light, the
-key frames asked for, pass-through frames, one already-cut clip, and the frame cache.
+key frames asked for, pass-through frames, one already-cut clip, the frame cache, and the
+"Fast" setting on big frames.
 """
 
 import ctypes as C
@@ -305,6 +306,41 @@ def diff(x, y):
     return float(np.abs(x[..., :3] - y).mean()), float(np.abs(x[..., :3] - y).max())
 
 
+def big_frames():
+    """Above 1600 pixels "Fast" analyses a smaller picture: a pattern that moves 24 pixels
+    sideways and 12 down must sit exactly half way in the middle frame."""
+    global W, H
+    small = W, H
+    rng = np.random.default_rng(1)
+    waves = [(rng.uniform(-1, 1, 2) / 8, rng.uniform(0, 6.28, 3)) for _ in range(12)]
+
+    def pattern(dx, dy):
+        y, x = np.mgrid[0:H, 0:W].astype(np.float32)
+        v = sum(np.sin((x - dx)[..., None] * k[0] + (y - dy)[..., None] * k[1] + p) for k, p in waves)
+        return np.clip(0.5 + v / 8, 0, 1).astype(np.float32)
+
+    for size, speeds in (((1920, 1080), (0, 1)), ((3840, 2160), (0,))):
+        W, H = size
+        a, b, middle = pattern(0, 0), pattern(24, 12), pattern(12, 6)
+        e = make("OfxImageEffectContextGeneral")
+        for c in ("SourceFrom", "SourceTo"):
+            e.clips[c].props["OfxImageClipPropConnected"] = [1]
+        e.params["frames"].v = 1
+        e.pixels = {"SourceFrom": lambda t: rgba(a), "SourceTo": lambda t: rgba(b)}
+        inner = (slice(64, -64), slice(64, -64))
+        blend = np.abs((a + b) / 2 - middle)[inner].mean()
+        for speed in speeds:
+            e.params["speed"].v = speed
+            t0 = time.perf_counter()
+            r, im = render(e, 0)
+            sec = time.perf_counter() - t0
+            d = np.abs(im[..., :3] - middle)[inner].mean()
+            check(f"{W}x{H} {'full size' if speed else 'fast'}: motion lands half way", r == OK and d < blend / 5,
+                  f"(mean difference {d:.5f}, a dissolve has {blend:.5f}, {sec:.1f} s)")
+        check(f"{W}x{H}: every image handed out was released", e.live == 0)
+    W, H = small
+
+
 def main(path_a, path_b, ffmpeg):
     a, b = decode(ffmpeg, path_a), decode(ffmpeg, path_b)
     na = len(a)
@@ -406,6 +442,7 @@ def main(path_a, path_b, ffmpeg):
         worst = max(worst, diff(im, want[0])[1] if r == OK else 9)
     check("transition the way Resolve does it", worst < 2e-3, f"(largest difference {worst:.5f})")
     check("every image handed out was released", e.live == 0)
+    big_frames()
     assert plugin.main(b"OfxActionUnload", None, None, None) == OK
     print("ALL PASS" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1

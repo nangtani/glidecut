@@ -50,7 +50,7 @@ def main():
         subprocess.run(["cmd", "/c", bat], check=True)
         shutil.copy2(os.path.join(lib, "onnxruntime.dll"), arch)
     else:
-        subprocess.run(["g++", "-std=c++17", "-O2", "-fPIC", "-shared", "-fvisibility=hidden", f"-I{ofx}", f"-I{ort}",
+        subprocess.run(["g++", "-std=c++17", "-O2", "-fPIC", "-shared", "-pthread", "-fvisibility=hidden", f"-I{ofx}", f"-I{ort}",
                         SRC, "-o", target, "-ldl"], check=True)
         shutil.copy2(os.path.join(lib, "libonnxruntime.so"), arch)
     models = sorted(glob.glob(os.path.join(ROOT, "models", "*.onnx")))
