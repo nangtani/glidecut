@@ -68,7 +68,12 @@ file is the working context.
     and returns the current frames. Its scripting can add the transition:
     `item:AddTransition({type="Glidecut", category="ofx", ...})`, run from Workspace > Scripts.
   - `GLIDECUT_LOG=<file>` records what a host asks for and hands over.
-  - Not tested: playback and the controls in Resolve's window, other editors, Linux, Natron's window.
+  - Linux: the build uses `-fvisibility=hidden` and `OfxExport` only exports on Windows, so the two
+    entry points set their visibility themselves. Without that no host can load the plugin.
+  - Natron 2.5.0 on Ubuntu 24.04: both tests pass; in its window the plugin loads, its controls
+    appear and a bridge frame shows in the viewer.
+  - Not tested: playback and the controls in Resolve's window, Resolve on Linux, other editors,
+    Natron's window on Windows.
 - `filmcraft/SPEC.md`: proposed `ai_morph_cut` transition for FilmCraft. FilmCraft has no
   plugin host; see storytold/filmcraft#5515 and #5892.
 - `build.py`: copies `engine/glidecut` into `blender/glide_cut/` and `mlt/`, then zips
@@ -99,6 +104,8 @@ PYTHONPATH=.deps "<blender python>" tests/test_natron.py <natron bin dir> <clip 
 - OpenFX downloads, unpacked under the git-ignored `.deps/openfx/`: `ofx/` (AcademySoftwareFoundation
   openfx 1.5.1, `openfx-windows-no-cuda-1.5.1.tar.gz`), `ort/` (`onnxruntime-win-x64-1.32.0.zip`)
   and `natron/` (Natron 2.5.0 Windows zip). `tests/xxyy/*.mkv` are the A and B clips.
+  On Linux: `openfx-linux-ubuntu-1.5.1.tar.gz`, `onnxruntime-linux-x64-1.32.0.tgz` and
+  `Natron-2.5.0-Linux-x86_64-no-installer.tar.xz` (its top folder is the `<natron bin dir>`).
 - `test_natron.py` builds a project in one Natron run and renders it in a second, because reader
   settings made by a script don't fully apply in the same run. The first run ends with a crash
   code (Natron's own, it happens without Glidecut too), after the project is saved.
