@@ -5,8 +5,8 @@
 e.g.  tests/test_ofx.py tests/xxyy/0001-0034.mkv tests/xxyy/0035-0048.mkv C:/.../ffmpeg.exe
 
 Checks both contexts (transition, general), 8/16-bit and float pixels, linear light, the
-key frames asked for, pass-through frames, one already-cut clip, the frame cache, and the
-"Fast" setting on big frames.
+key frames asked for, pass-through frames, one already-cut clip, the frame cache, keyed
+video (transparency), and the "Fast" setting on big frames.
 """
 
 import ctypes as C
@@ -341,6 +341,40 @@ def big_frames():
     W, H = small
 
 
+def keyed_frames():
+    """A keyed subject (colour premultiplied by alpha) that moves: the cut-out must move with the
+    picture. If it only fades, a ghost outline shows and the colour spills outside the alpha."""
+    global W, H
+    small = W, H
+
+    def subject(dx, dy):
+        y, x = np.mgrid[0:H, 0:W].astype(np.float32)
+        x, y = x - W / 2 - dx, y - H / 2 - dy
+        alpha = np.clip((H * 0.3 - np.hypot(x, y)) / 3 + 0.5, 0, 1)
+        colour = np.dstack([0.6 + 0.25 * np.sin(x / 9 + p) * np.cos(y / 11 + p) for p in (0, 1, 2)])
+        return np.dstack([colour * alpha[..., None], alpha]).astype(np.float32)
+
+    for size, speed in (((640, 360), 0), ((1920, 1080), 0), ((1920, 1080), 1)):
+        W, H = size
+        a, b, middle = subject(0, 0), subject(24, 12), subject(12, 6)
+        for linear in (False, True) if W == 640 else (False,):
+            conv = (lambda im: np.dstack([lin(im[..., :3]), im[..., 3]])) if linear else (lambda im: im)
+            pa, pb = conv(a), conv(b)
+            e = make("OfxImageEffectContextGeneral")
+            for c in ("SourceFrom", "SourceTo"):
+                e.clips[c].props["OfxImageClipPropConnected"] = [1]
+            e.params["frames"].v, e.params["speed"].v, e.params["colour"].v = 1, speed, 2 if linear else 1
+            e.pixels = {"SourceFrom": lambda t: pa, "SourceTo": lambda t: pb}
+            r, im = render(e, 0)
+            d = np.abs(im[..., 3] - middle[..., 3]).mean()
+            fade = np.abs((a + b)[..., 3] / 2 - middle[..., 3]).mean()
+            spill = (im[..., :3].max(axis=2) - im[..., 3]).max()
+            check(f"keyed {W}x{H} {'full size' if speed else 'fast'}{', linear light' if linear else ''}: "
+                  "the cut-out moves with the picture", r == OK and d < fade / 4 and spill < 0.02,
+                  f"(alpha is off by {d:.5f}, fading it by {fade:.5f}; most colour outside it {spill:.3f})")
+    W, H = small
+
+
 def main(path_a, path_b, ffmpeg):
     a, b = decode(ffmpeg, path_a), decode(ffmpeg, path_b)
     na = len(a)
@@ -442,6 +476,7 @@ def main(path_a, path_b, ffmpeg):
         worst = max(worst, diff(im, want[0])[1] if r == OK else 9)
     check("transition the way Resolve does it", worst < 2e-3, f"(largest difference {worst:.5f})")
     check("every image handed out was released", e.live == 0)
+    keyed_frames()
     big_frames()
     assert plugin.main(b"OfxActionUnload", None, None, None) == OK
     print("ALL PASS" if ok else "SOME CHECKS FAILED")

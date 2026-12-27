@@ -77,6 +77,10 @@ file is the working context.
     RIFE at 1/2 (1080p) or 1/4 (4K) size and warps the full-size frames itself. Same error against
     held-back real frames as full size, about 3x faster. `speed` = Full size turns it off. Only
     the plugin does this; `rife.py` still runs at full size.
+  - Keyed video: the alpha is warped along the same motion as the colour. It used to only fade,
+    which left a ghost outline and white specks round a keyed subject. A RIFE export without
+    `kGrid`/`kMask` can still only fade it. The plugin goes on the cut as a transition, with the
+    key on both clips.
   - OpenFX only gives a plugin its input frames inside a render call, so it can't make frames
     ahead in Resolve. Resolve's own render cache is the way to get them made in the background.
   - `GLIDECUT_LOG=<file>` records what a host asks for and hands over.

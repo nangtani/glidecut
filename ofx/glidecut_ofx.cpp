@@ -155,7 +155,8 @@ class Rife {
     return !fast || m < 1600 ? 1 : m < 3200 ? 2 : 4;
   }
 
-  // a, b: H*W*3 interleaved, top row first, display-referred 0..1.
+  // a, b: H*W*4 interleaved, top row first, display-referred 0..1.  RIFE looks at the colour;
+  // the alpha is warped along the same motion, or a keyed subject would leave its cut-out behind.
   std::vector<float> run(const std::vector<float> &a, const std::vector<float> &b, int w, int h, float t, bool fast) {
     const int k = canShrink ? shrinkFor(w, h, fast) : 1;
     const int pw = (w + 64 * k - 1) / (64 * k) * 64, ph = (h + 64 * k - 1) / (64 * k) * 64;  // size RIFE sees
@@ -168,7 +169,7 @@ class Rife {
           float sum[3] = {0, 0, 0};
           for (int v = 0; v < k; ++v)
             for (int u = 0; u < k; ++u) {
-              const float *p = src + (size_t(std::min(y * k + v, h - 1)) * w + std::min(i * k + u, w - 1)) * 3;
+              const float *p = src + (size_t(std::min(y * k + v, h - 1)) * w + std::min(i * k + u, w - 1)) * 4;
               for (int c = 0; c < 3; ++c) sum[c] += p[c];
             }
           for (int c = 0; c < 3; ++c) x[plane * (s * 3 + c) + size_t(y) * pw + i] = sum[c] / (k * k);
@@ -180,11 +181,11 @@ class Rife {
     auto mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     auto tensor = Ort::Value::CreateTensor<float>(mem, x.data(), x.size(), dims, 4);
     const char *ins[] = {in.c_str()}, *whole[] = {out.c_str()}, *parts[] = {kGrid, kMask};
-    auto res = session.Run(Ort::RunOptions{nullptr}, ins, &tensor, 1, k > 1 ? parts : whole, k > 1 ? 2 : 1);
+    auto res = session.Run(Ort::RunOptions{nullptr}, ins, &tensor, 1, canShrink ? parts : whole, canShrink ? 2 : 1);
     auto rs = res[0].GetTensorTypeAndShapeInfo().GetShape();
     const float *y = res[0].GetTensorData<float>();
-    std::vector<float> r(size_t(w) * h * 3);
-    if (k > 1) {
+    std::vector<float> r(size_t(w) * h * 4);
+    if (canShrink) {
       auto ms = res[1].GetTensorTypeAndShapeInfo().GetShape();
       if (rs != std::vector<int64_t>{2, 2, ph, pw} || ms != std::vector<int64_t>{1, 1, ph, pw})
         throw std::runtime_error("unexpected RIFE motion size");
@@ -193,10 +194,13 @@ class Rife {
     }
     if (rs.size() != 4 || rs[1] < 3 || rs[2] < h || rs[3] < w) throw std::runtime_error("unexpected RIFE output size");
     const size_t oplane = size_t(rs[2]) * rs[3];
+    // This model hides its motion, so the alpha can only fade; no colour may show outside it.
     parallelRows(0, h, [&](int j) {
-      for (int i = 0; i < w; ++i)
-        for (int c = 0; c < 3; ++c)
-          r[(size_t(j) * w + i) * 3 + c] = std::clamp(y[oplane * c + size_t(j) * rs[3] + i], 0.f, 1.f);
+      for (int i = 0; i < w; ++i) {
+        const size_t p = (size_t(j) * w + i) * 4;
+        r[p + 3] = (1 - t) * a[p + 3] + t * b[p + 3];
+        for (int c = 0; c < 3; ++c) r[p + c] = std::clamp(y[oplane * c + size_t(j) * rs[3] + i], 0.f, r[p + 3]);
+      }
     });
     return r;
   }
@@ -268,8 +272,8 @@ class Rife {
         const float m = g.of(mask);
         const Tap pa(x + g.of(&move[0]), y + g.of(&move[plane]), w, h);
         const Tap pb(x + g.of(&move[plane * 2]), y + g.of(&move[plane * 3]), w, h);
-        float *d = r + (size_t(y) * w + x) * 3;
-        for (int c = 0; c < 3; ++c) d[c] = std::clamp(pa.of(a + c, 3) * m + pb.of(b + c, 3) * (1 - m), 0.f, 1.f);
+        float *d = r + (size_t(y) * w + x) * 4;
+        for (int c = 0; c < 4; ++c) d[c] = std::clamp(pa.of(a + c, 4) * m + pb.of(b + c, 4) * (1 - m), 0.f, 1.f);
       }
     });
   }
@@ -290,7 +294,7 @@ std::mutex gLock;  // guards the model and the cache; RIFE already uses every co
 std::unique_ptr<Rife> gRife;
 std::list<Cached> gCache;  // most recent first
 size_t gCacheBytes = 0;
-const size_t kCacheMax = size_t(600) << 20;  // about 48 frames at 1080p
+const size_t kCacheMax = size_t(600) << 20;  // about 36 frames at 1080p
 
 uint64_t hashBytes(const void *p, size_t n, uint64_t h) {
   const char *c = static_cast<const char *>(p);
@@ -515,12 +519,12 @@ struct Image {  // an OFX image, released when it goes out of scope
   }
 };
 
-// Upright (OFX rows run bottom to top), display-referred, clamped to 0..1.
-std::vector<float> readRGB(const Image &im, bool linear) {
+// RGBA, upright (OFX rows run bottom to top), display-referred, clamped to 0..1.
+std::vector<float> readRGBA(const Image &im, bool linear) {
   const int w = im.w(), h = im.hgt();
-  std::vector<float> r(size_t(w) * h * 3);
+  std::vector<float> r(size_t(w) * h * 4);
   parallelRows(0, h, [&](int j) {
-    float *d = r.data() + size_t(j) * w * 3;
+    float *d = r.data() + size_t(j) * w * 4;
     for (int x = im.x1; x < im.x2; ++x) {
       const char *p = im.at(x, im.y2 - 1 - j);
       for (int c = 0; c < 3; ++c) {
@@ -528,6 +532,7 @@ std::vector<float> readRGB(const Image &im, bool linear) {
         v = v > 0 ? std::min(v, 1.f) : 0.f;  // also turns NaN into 0
         *d++ = linear ? toDisplay(v) : v;
       }
+      *d++ = im.comps == 4 ? std::clamp(im.get(p, 3), 0.f, 1.f) : 1.f;
     }
   });
   return r;
@@ -581,7 +586,7 @@ OfxStatus render(OfxImageEffectHandle e, OfxPropertySetHandle in) {
 
   const int colour = getInt(e, "colour", kColourAuto), engine = getInt(e, "engine", kAuto);
   const bool linear = colour == kLinear || (colour == kColourAuto && gHostIsLinear);
-  const std::vector<float> ra = readRGB(a, linear), rb = readRGB(b, linear);
+  const std::vector<float> ra = readRGBA(a, linear), rb = readRGBA(b, linear);
   std::vector<float> px;
   if (engine != kDissolve) {
     const fs::path model = findModel(modelParam(e));
@@ -604,13 +609,9 @@ OfxStatus render(OfxImageEffectHandle e, OfxPropertySetHandle in) {
         for (int c = 0; c < out.comps; ++c) out.set(d, c, 0.f);
         continue;
       }
-      const float *s = &px[(size_t(a.y2 - 1 - y) * w + (x - a.x1)) * 3];
+      const float *s = &px[(size_t(a.y2 - 1 - y) * w + (x - a.x1)) * 4];
       for (int c = 0; c < 3; ++c) out.set(d, c, linear ? toLinear(s[c]) : s[c]);
-      if (out.comps == 4) {
-        const float aa = a.comps == 4 ? a.get(a.at(x, y), 3) : 1.f;
-        const float ab = b.comps == 4 ? b.get(b.at(x - a.x1 + b.x1, y - a.y1 + b.y1), 3) : 1.f;
-        out.set(d, 3, (1 - plan.t) * aa + plan.t * ab);
-      }
+      if (out.comps == 4) out.set(d, 3, s[3]);
     }
   });
   return kOfxStatOK;
